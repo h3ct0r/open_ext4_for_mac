@@ -97,6 +97,12 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    accessibilityDescription: "ext4")
             button.image?.isTemplate = true
         }
+        statusItem.isVisible = Ext4MenuVisibility.isVisible()
+        DistributedNotificationCenter.default().addObserver(
+            forName: Ext4MenuVisibility.changed, object: nil, queue: .main) { [weak self] note in
+            guard let value = note.object as? String, ["show", "hide"].contains(value) else { return }
+            MainActor.assumeIsolated { self?.setMenuBarVisible(value == "show") }
+        }
 
         // Asked now, not when the menu first opens: the first open showed
         // "ext4 extension: checking…" every time, including on the tour that
@@ -184,11 +190,26 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Opening the app while the agent is already running -- a double-click in
     /// Applications, which is what a person does to "open Ext4Mac" -- used to
-    /// do nothing visible at all. It opens the Setup Assistant.
+    /// do nothing visible at all. With the icon hidden it brings the icon
+    /// back; otherwise it opens the Setup Assistant.
     func applicationShouldHandleReopen(_ sender: NSApplication,
                                        hasVisibleWindows flag: Bool) -> Bool {
-        if !panelIsUp { openAssistant() }
+        if !statusItem.isVisible {
+            setMenuBarVisible(true)
+        } else if !panelIsUp {
+            openAssistant()
+        }
         return false
+    }
+
+    private func setMenuBarVisible(_ visible: Bool) {
+        Ext4MenuVisibility.save(visible)
+        statusItem.isVisible = visible
+        rebuildMenu()
+    }
+
+    @objc private func toggleMenuBarVisibility() {
+        setMenuBarVisible(!statusItem.isVisible)
     }
 
     // MARK: - Setup Assistant
@@ -200,6 +221,7 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func runTour(then resume: @escaping () -> Void) {
+        setMenuBarVisible(true)
         guard let button = statusItem.button else { resume(); return }
         Ext4StatusItemTour.run(on: button, openMenu: { [weak self] in
             // Armed here, when the menu is about to open for the tour -- not
@@ -479,6 +501,13 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.target = self
         login.state = Ext4Setup.loginItemEnabled() ? .on : .off
         menu.addItem(login)
+
+        let visibility = NSMenuItem(title: "Show Menu Bar Icon",
+                                    action: #selector(toggleMenuBarVisibility), keyEquivalent: "")
+        visibility.target = self
+        visibility.state = statusItem.isVisible ? .on : .off
+        visibility.toolTip = "To show the icon again, reopen Ext4Mac or run Ext4Mac menu-bar show."
+        menu.addItem(visibility)
 
         let quit = NSMenuItem(title: "Quit Ext4Mac", action: #selector(quit), keyEquivalent: "q")
         quit.target = self

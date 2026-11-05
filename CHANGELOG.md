@@ -9,6 +9,12 @@ headings to be edited into one.
 
 ## [Unreleased]
 
+### Added
+
+- A persistent **Show Menu Bar Icon** preference. Hiding the icon keeps the
+  background agent running; reopen the running app or use `menu-bar show` to
+  restore it. `menu-bar hide` and `menu-bar status` are also available.
+
 ### Fixed
 
 - Moving a directory into another directory corrupted the volume when that
