@@ -619,6 +619,69 @@ else
 fi
 IMG="$leak_img"; fsck_clean "after truncate-grow" && ok "e2fsck clean after truncate-grow"
 
+# ============================================================ fresh blocks ==
+echo
+echo "a block's first contents are its owner's, or zeros"
+# The same disclosure as the truncate above, by the three routes a write takes
+# to a block that was just allocated. Each returned the block's previous
+# owner: a write past the end allocated every block of the gap and wrote to
+# none of them (40 KiB of a deleted file, from one four-byte write); a short
+# write into a new block left the rest of it as found; and so did a write
+# into a hole. The gap is a hole now, and a part-written new block is
+# composed with zeros.
+stale_img="$TMP/stale.img"
+dd if=/dev/zero of="$stale_img" bs=1048576 count=32 2>/dev/null
+"$DUMP" "$stale_img" format 4 4096 STALE >/dev/null 2>&1
+python3 -c "import sys; sys.stdout.buffer.write(b'SECRET__' * (2 * 1024 * 1024 // 8))" > "$TMP/secret.bin"
+"$DUMP" "$stale_img" put /junk "$TMP/secret.bin" >/dev/null 2>&1
+"$DUMP" "$stale_img" rm /junk >/dev/null 2>&1
+zeros_but() {  # zeros_but <path> <expected size> <text> <offset>: all zeros except text at offset
+  "$DUMP" "$stale_img" cat "$1" 2>/dev/null | python3 -c "
+import sys
+d = sys.stdin.buffer.read(); size = int(sys.argv[1]); text = sys.argv[2].encode(); off = int(sys.argv[3])
+want = bytearray(size); want[off:off + len(text)] = text
+sys.exit(0 if d == bytes(want) else 1)" "$2" "$3" "$4"
+}
+"$DUMP" "$stale_img" create /sparse >/dev/null 2>&1
+"$DUMP" "$stale_img" write /sparse TAIL 40960 >/dev/null 2>&1
+if zeros_but /sparse 40964 TAIL 40960; then
+  ok "a write past the end leaves zeros behind it, not a deleted file"
+else
+  bad "a write past the end leaves zeros behind it, not a deleted file"
+fi
+alloc=$("$DUMP" "$stale_img" extents /sparse 2>/dev/null | sed -n 's/.*alloc=\([0-9]*\).*/\1/p' | head -1)
+expect_eq "and allocates the block it wrote, not the gap" "4096" "$alloc"
+"$DUMP" "$stale_img" create /short >/dev/null 2>&1
+"$DUMP" "$stale_img" write /short hello >/dev/null 2>&1
+"$DUMP" "$stale_img" write /short X 3000 >/dev/null 2>&1
+if "$DUMP" "$stale_img" cat /short 2>/dev/null | python3 -c "
+import sys
+d = sys.stdin.buffer.read()
+sys.exit(0 if d == b'hello' + bytes(2995) + b'X' else 1)"; then
+  ok "a short write into a new block does not keep the rest of the block"
+else
+  bad "a short write into a new block does not keep the rest of the block"
+fi
+"$DUMP" "$stale_img" create /holed >/dev/null 2>&1
+"$DUMP" "$stale_img" truncate /holed 100000 >/dev/null 2>&1
+"$DUMP" "$stale_img" write /holed DATA 50000 >/dev/null 2>&1
+if zeros_but /holed 100000 DATA 50000; then
+  ok "a write into a hole fills the rest of its block with zeros"
+else
+  bad "a write into a hole fills the rest of its block with zeros"
+fi
+# Filling the hole a sparse write left, and reading across both.
+"$DUMP" "$stale_img" write /sparse HEAD 0 >/dev/null 2>&1
+if "$DUMP" "$stale_img" cat /sparse 2>/dev/null | python3 -c "
+import sys
+d = sys.stdin.buffer.read()
+sys.exit(0 if d == b'HEAD' + bytes(40956) + b'TAIL' else 1)"; then
+  ok "the gap can be written into afterwards"
+else
+  bad "the gap can be written into afterwards"
+fi
+IMG="$stale_img"; fsck_clean "after sparse and partial writes" && ok "e2fsck clean after sparse and partial writes"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

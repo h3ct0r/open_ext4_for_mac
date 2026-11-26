@@ -233,6 +233,63 @@ else
 fi
 rm -f "$SECRET" "$FRESH" "$WORK/tear_read.bin"
 
+# --- a write that runs off the end of its preallocation ----------------------
+echo ""
+echo "writes longer than the space preallocated for them"
+# An application preallocates, then writes more than it asked for -- or asked
+# for it all and was given less, which is every Finder copy onto a nearly
+# full volume. The first blocks go through the unwritten fast path; the rest
+# have to be appended. The append asked the inode where its end was, the
+# inode still said zero, and the fifth block's data was written over the
+# first: blocks E B C D, a hole, F G H. e2fsck called it clean. Every write
+# shape, compared byte for byte, because nothing else sees it.
+python3 - "$WORK/h8.bin" "$WORK/odd.bin" <<'PYEOF'
+import sys
+open(sys.argv[1], "wb").write(b"".join(bytes([65 + i]) * 4096 for i in range(8)))
+open(sys.argv[2], "wb").write(bytes((i * 7 + 3) % 251 for i in range(131313)))
+PYEOF
+overrun() {  # overrun <label> <prealloc bytes> <source> [write chunk]
+  new_vol
+  "$DUMP" "$IMG" create /f >/dev/null 2>&1
+  "$DUMP" "$IMG" prealloc /f 0 "$2" >/dev/null 2>&1
+  if [ -n "${4:-}" ]; then
+    "$DUMP" "$IMG" put /f "$3" "$4" >/dev/null 2>&1
+  else
+    "$DUMP" "$IMG" put /f "$3" >/dev/null 2>&1
+  fi
+  if "$DUMP" "$IMG" cat /f 2>/dev/null | cmp -s - "$3" && e2fsck -fn "$IMG" >/dev/null 2>&1; then
+    ok "$1"
+  else
+    bad "$1" "read back differs from what was written (first difference at byte $("$DUMP" "$IMG" cat /f 2>/dev/null | cmp - "$3" 2>&1 | sed -n 's/.*byte \([0-9]*\).*/\1/p'))"
+  fi
+}
+overrun "eight blocks in one write into four preallocated"            16384 "$WORK/h8.bin"
+overrun "the same, a block at a time"                                 16384 "$WORK/h8.bin" 4096
+overrun "the same, in writes that straddle the boundary"              16384 "$WORK/h8.bin" 12288
+overrun "an odd-sized file into a preallocation that ends mid-file"   65536 "$WORK/odd.bin"
+overrun "and into one that ends inside its last block"               129024 "$WORK/odd.bin"
+
+# Short because the volume is: preallocation is cut off by ENOSPC and the
+# write goes on until the volume is full. What landed must be a prefix.
+rm -f "$IMG"; dd if=/dev/zero of="$IMG" bs=1M count=8 2>/dev/null
+"$DUMP" "$IMG" format 4 4096 FULL >/dev/null 2>&1
+dd if=/dev/urandom of="$WORK/fill.bin" bs=1M count=8 2>/dev/null
+"$DUMP" "$IMG" put /fill "$WORK/fill.bin" >/dev/null 2>&1    # until it will take no more
+"$DUMP" "$IMG" truncate /fill $(( $("$DUMP" "$IMG" stat /fill 2>/dev/null | awk '/^size:/{print $2}') - 24576 )) >/dev/null 2>&1
+printf 'create /g\nprealloc /g 0 32768\nput /g %s 32768\n' "$WORK/h8.bin" > "$WORK/full.txt"
+EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$IMG" script "$WORK/full.txt" >/dev/null 2>&1
+got=$("$DUMP" "$IMG" stat /g 2>/dev/null | awk '/^size:/{print $2}')
+"$DUMP" "$IMG" cat /g > "$WORK/g.bin" 2>/dev/null
+# head -c, not cmp -n: BSD cmp has no byte limit.
+if [ -n "$got" ] && [ "$got" -gt 0 ] && [ "$(wc -c < "$WORK/g.bin" | tr -d ' ')" = "$got" ] \
+   && head -c "$got" "$WORK/h8.bin" | cmp -s - "$WORK/g.bin" && e2fsck -fn "$IMG" >/dev/null 2>&1; then
+  ok "on a volume that fills mid-write, what landed is a prefix of what was sent ($got bytes)"
+else
+  bad "on a volume that fills mid-write, what landed is a prefix of what was sent" \
+      "size ${got:-none}, read $(wc -c < "$WORK/g.bin" | tr -d ' '); $(head -c "${got:-1}" "$WORK/h8.bin" | cmp - "$WORK/g.bin" 2>&1 | head -1)"
+fi
+rm -f "$WORK/h8.bin" "$WORK/odd.bin" "$WORK/fill.bin" "$WORK/g.bin"
+
 echo ""
 echo "─────────────────────────────────"
 echo "passed: $PASS   failed: $FAIL"

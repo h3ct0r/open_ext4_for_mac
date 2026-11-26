@@ -4403,6 +4403,13 @@ no_reservation:
     uint64_t run_bytes = 0;
     const uint8_t *run_src = NULL;
 
+    /* Logical blocks this call appended, [lo, hi): theirs is the only
+     * content the blocks have ever had as part of this file. */
+    uint32_t fresh_lo = 0, fresh_hi = 0;
+    uint8_t *zero_block = NULL;
+    const bool extent_mapped =
+        ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS);
+
     /* Batch the block writes; the cache is flushed by txn_finish. */
     ext4_block_cache_write_back(&dev->bdev, 1);
 
@@ -4495,6 +4502,10 @@ no_reservation:
          */
         bool     already_mapped = false;
         bool     tail_unwritten = false;
+        /* This call is the block's first owner-visible content: allocated
+         * just now, into a hole or past the end. See the partial-block
+         * branch below for what that obliges. */
+        bool     fresh = (lblk >= fresh_lo && lblk < fresh_hi);
         ext4_fsblk_t mapped_at  = 0;
         if (lblk >= have_blocks &&
             ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS)) {
@@ -4515,15 +4526,56 @@ no_reservation:
              * tail was dropped and the file came back short. */
             fblk = mapped_at;
         } else if (lblk < have_blocks) {
-            /* Within the allocated range: map, allocating if it is a hole. */
+            /* Within the allocated range: map, allocating if it is a hole.
+             * A hole is found out first, because the block that fills it
+             * arrives holding whatever its last owner left. */
+            if (!fresh && extent_mapped) {
+                ext4_fsblk_t at = 0;
+                uint32_t n_lb = 0;
+                bool unwr = false;
+                if (ext4_extent_map_range(&ref, lblk, 1, &at, &n_lb,
+                                          &unwr) == EOK && at == 0)
+                    fresh = true;
+            }
             r = ext4_fs_init_inode_dblk_idx(&ref, lblk, &fblk);
         } else {
             /*
-             * Past the end. append_inode_dblk only ever adds at the current
-             * end, so walk out to lblk one block at a time. Intermediate
-             * blocks are left unwritten, which is what makes a sparse write
-             * past EOF read back as zeroes.
+             * Past the end.
+             *
+             * The blocks between the end and this write are a gap nobody
+             * wrote. On an extent file they stay a hole: reads give zeros,
+             * nothing is allocated, and a later write fills it through the
+             * branch above. They used to be appended one at a time and left
+             * as they came -- allocated, marked written, never zeroed -- so a
+             * write at 40 KiB into an empty file returned 40 KiB of some
+             * deleted file's contents, and a sparse write on a full volume
+             * failed for want of blocks it was never going to use. An
+             * indirect-mapped file (ext2/ext3) still gets its gap allocated,
+             * because this driver cannot yet write into a hole there; each
+             * such block is zeroed as it is taken.
              */
+            if (extent_mapped && have_blocks < lblk)
+                have_blocks = lblk;
+
+            /*
+             * The append primitive adds at the block i_size says is next,
+             * and have_blocks can be ahead of i_size: the unwritten fast
+             * path above writes into preallocated blocks and advances one
+             * without the other. A write that ran off the end of its
+             * preallocation -- an 8-block write into 4 preallocated blocks,
+             * or any Finder copy whose F_PREALLOCATE came back short on a
+             * nearly full volume -- then "appended" at logical block 0, was
+             * handed the block it had just filled, and wrote the fifth
+             * block's data over the first. The fifth stayed a hole; e2fsck
+             * called the result clean. Tell the inode where the end is
+             * before asking it to append there.
+             */
+            if ((ext4_inode_get_size(&fs->sb, ref.inode) + bsize - 1) / bsize
+                    < have_blocks)
+                ext4_inode_set_size(ref.inode, (uint64_t)have_blocks * bsize);
+
+            if (fresh_hi == 0)
+                fresh_lo = have_blocks;
             while (have_blocks <= lblk) {
                 uint32_t appended = 0;
                 uint32_t got = 0;
@@ -4547,8 +4599,25 @@ no_reservation:
                                                     want, &got);
                 if (r != EOK)
                     break;
+                if (have_blocks < lblk && fblk != 0) {
+                    /* An indirect file's gap block: nothing will write it,
+                     * so it must not keep what it held. */
+                    if (!zero_block)
+                        zero_block = calloc(1, bsize);
+                    r = zero_block
+                      ? ext4_block_writebytes(&dev->bdev,
+                                              (uint64_t)fblk * bsize,
+                                              zero_block, bsize)
+                      : ENOMEM;
+                    if (r != EOK)
+                        break;
+                    ext4_bcache_update_if_cached(dev->bdev.bc, fblk, 0,
+                                                 zero_block, bsize);
+                }
                 have_blocks += got;
             }
+            fresh_hi = have_blocks;
+            fresh = true;
         }
         if (r != EOK)
             break;
@@ -4583,8 +4652,17 @@ no_reservation:
             *out_written += run_bytes;
             run_bytes = 0;
 
-            if (tail_unwritten) {
+            if (tail_unwritten || fresh) {
                 /*
+                 * A block this call allocated, part-written. The rest of it
+                 * holds its previous owner's bytes, and "past i_size" does
+                 * not keep them private: the next write that extends the
+                 * file inside this block publishes them (five bytes, then
+                 * one at offset 3000, read back 2,995 bytes of a deleted
+                 * file), and Linux takes the tail of a last block to be
+                 * zero. Same composition as the unwritten case below, minus
+                 * the state change.
+                 *
                  * Allocated but unwritten -- preallocated space. There is
                  * nothing on the medium to merge with: an unwritten extent
                  * reads as zeros whatever its blocks hold. So compose the
@@ -4609,9 +4687,11 @@ no_reservation:
                 free(whole);
                 if (r != EOK)
                     break;
-                r = ext4_extent_mark_written(&ref, lblk, 1);
-                if (r != EOK)
-                    break;
+                if (tail_unwritten) {
+                    r = ext4_extent_mark_written(&ref, lblk, 1);
+                    if (r != EOK)
+                        break;
+                }
             } else {
                 r = ext4_block_writebytes(&dev->bdev,
                                           (uint64_t)fblk * bsize + in_off,
@@ -4650,13 +4730,23 @@ no_reservation:
      * as the bytes that actually landed, which is no longer the same as how
      * far the loop walked now that a run can fail after its blocks were
      * mapped. */
-    if (*out_written > 0) {
+    {
+        /* Set, not only raised: the append path moves i_size a block at a
+         * time as it goes, and a write that then fails, or lands short, must
+         * not leave the file ending wherever the walk had got to -- that is
+         * a file grown over blocks nothing was written to. */
         uint64_t end = offset + *out_written;
-        if (end > fsize)
-            ext4_inode_set_size(ref.inode, end);
+        uint64_t size = (*out_written > 0 && end > fsize) ? end : fsize;
+        if (ext4_inode_get_size(&fs->sb, ref.inode) != size) {
+            ext4_inode_set_size(ref.inode, size);
+            ref.dirty = true;
+        }
+    }
+    if (*out_written > 0) {
         touch(fs, &ref, TOUCH_MTIME | TOUCH_CTIME);
         ref.dirty = true;
     }
+    free(zero_block);
 
     /* A partial write that made progress is still a success; the caller sees
      * how far it got. Report an error only when nothing was written -- that
