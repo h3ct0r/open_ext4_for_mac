@@ -122,7 +122,15 @@ ifeq ($(HOST_OS),Linux)
 else
   NO_WARN := -Wno-everything
 endif
-LWEXT4_CFLAGS := $(CFLAGS) $(NO_WARN)
+# Silenced, except for the one warning that is a bug in this project's own
+# changes to that code: a call to a function with no declaration in scope.
+# GCC 14 and later refuse it outright, so the Linux job failed to build on
+# 2026-11-26 -- lwext4 0092 called ext4_xattr_release_block from ext4_fs.c
+# without its header -- while Apple clang, under -Wno-everything, compiled it
+# as a call to an int-returning function of unknown arguments. Made an error
+# here, so the Mac stops it before a runner does.
+IMPLICIT_DECL := -Werror=implicit-function-declaration
+LWEXT4_CFLAGS := $(CFLAGS) $(NO_WARN) $(IMPLICIT_DECL)
 SHIM_CFLAGS   := $(CFLAGS) -Wextra -Wno-unused-parameter
 
 # Which system this build runs on. macOS is the product. Linux is the oracle:
@@ -189,7 +197,7 @@ ARGON2_SRCS := $(ARGON2_DIR)/argon2.c $(ARGON2_DIR)/core.c $(ARGON2_DIR)/ref.c \
                $(ARGON2_DIR)/thread.c $(ARGON2_DIR)/encoding.c \
                $(ARGON2_DIR)/blake2/blake2b.c
 ARGON2_OBJS := $(patsubst $(CRYPTO_DIR)/%.c,$(OBJ)/crypto/%.o,$(ARGON2_SRCS))
-ARGON2_CFLAGS := $(CFLAGS) $(NO_WARN) -I$(ARGON2_DIR)
+ARGON2_CFLAGS := $(CFLAGS) $(NO_WARN) $(IMPLICIT_DECL) -I$(ARGON2_DIR)
 
 # The shipping library (shim built plain) and the test library (shim built
 # with EXT4B_TEST_HOOKS). lwext4/crypto/argon2 objects are shared.
