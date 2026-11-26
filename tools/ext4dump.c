@@ -730,6 +730,15 @@ typedef struct {
     const char *path;
 } dirent_ctx;
 
+static bool print_cookie_entry(void *ctx, const char *name, size_t name_len,
+                               uint32_t ino, ext4b_item_type type, uint64_t next_cookie)
+{
+    (void)ctx; (void)type;
+    printf("%.*s\t%u\t%llu\n", (int)name_len, name, ino,
+           (unsigned long long)next_cookie);
+    return true;
+}
+
 static bool on_dirent(void *ctx, const char *name, size_t name_len,
                       uint32_t ino, ext4b_item_type type, uint64_t next_cookie)
 {
@@ -1551,6 +1560,9 @@ int main(int argc, char **argv)
             "  format [gen] [bs] [label]\n"
             "                     write a fresh filesystem (gen 2/3/4, default 4)\n"
             "  ls [path]          recursive listing (default /)\n"
+            "  readdir <dir> [cookie]\n"
+            "                     one directory from a cookie, with the cookie\n"
+            "                     after each name (what FSKit's enumeration gets)\n"
             "  stat <path>        show inode attributes\n"
             "  cat <path>         write file contents to stdout\n"
             "  extents <path>     show the logical->physical extent map\n"
@@ -1996,6 +2008,17 @@ int main(int argc, char **argv)
         walk_dir(&w, ino, strcmp(path, "/") == 0 ? "" : path);
         printf("\n# %lu dirs, %lu files, %lu symlinks, %llu bytes\n",
                w.dirs, w.files, w.links, w.bytes);
+
+    } else if (strcmp(cmd, "readdir") == 0) {
+        /* `readdir <dir> [cookie]`: one directory, from a cookie, printing
+         * each name with the cookie that resumes after it -- the call FSKit
+         * makes, so a listing resumed across a change can be tested. */
+        if (argc < 4) { fprintf(stderr, "readdir needs a path\n"); rc = 2; goto unmount; }
+        uint32_t ino = resolve(dev, argv[3], NULL);
+        if (!ino) { rc = 1; goto unmount; }
+        uint64_t from = argc > 4 ? strtoull(argv[4], NULL, 10) : 0;
+        r = ext4b_readdir(dev, ino, from, print_cookie_entry, NULL);
+        if (r != 0) { fprintf(stderr, "readdir: %s\n", ext4b_strerror(r)); rc = 1; }
 
     } else if (strcmp(cmd, "stat") == 0) {
         if (argc < 4) { fprintf(stderr, "stat needs a path\n"); rc = 2; goto unmount; }

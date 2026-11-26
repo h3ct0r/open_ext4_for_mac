@@ -965,6 +965,29 @@ else
 fi
 expect_eq "and invents no problem from what it did not walk" "0" "$(awk '/^problems:/{print $2}' <<<"$short")"
 
+# ========================================================= resumed listing ==
+echo
+echo "a listing resumed after the directory changed"
+# Finder lists a large folder in pieces, each resuming from a cookie: the
+# byte offset of the next entry. The offset was read as though an entry
+# began there. Change the block in between so one no longer does -- delete
+# the entries around it, then create a longer name, which ext4 places in the
+# freed space and runs across the old offset -- and the resume read the
+# middle of a name as a directory entry.
+new_image ext4_4k
+for n in alpha bravo charlie delta; do debugfs -w -R "write /etc/hosts /empty_dir/$n" "$IMG" >/dev/null 2>&1; done
+cookie=$("$DUMP" "$IMG" readdir /empty_dir 2>/dev/null | awk -F'\t' '$1 == "alpha" { print $3 }')
+op "rm alpha"           rm /empty_dir/alpha && op "rm bravo" rm /empty_dir/bravo \
+  && op "create a long name" create /empty_dir/a-name-of-twenty-chr && ok "a long name now spans the cookie's offset"
+out=$("$DUMP" "$IMG" readdir /empty_dir "$cookie" 2>&1); rc=$?
+expect_eq "the resumed listing is the entries after it, read from real entries" \
+          "charlie delta " "$(grep -v '^\[core' <<<"$out" | cut -f1 | tr '\n' ' ')"
+[ "$rc" -eq 0 ] && ok "and is not an error" || bad "and is not an error" "rc=$rc: $(tail -1 <<<"$out")"
+# One created after the cookie, in space that was free, is seen.
+op "create after"       create /empty_dir/echo && ok "add an entry after the cookie"
+grep -q '^echo' <<<"$("$DUMP" "$IMG" readdir /empty_dir "$cookie" 2>/dev/null)" \
+  && ok "the resumed listing sees it" || bad "the resumed listing sees it"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

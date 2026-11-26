@@ -372,7 +372,13 @@ extension Ext4Volume: FSVolume.Operations {
             if let error = state.thrown { throw error }
             try Ext4Error.check(rc, "readdir(\(dir.inode))")
         }
-        return verifier
+        // Nonzero, as the header requires ("a nonzero value that reflects the
+        // directory's current version"); this returned the caller's, which
+        // on the first call is FSDirectoryVerifierInitial, zero. Constant,
+        // because no change to the directory invalidates a cookie here: a
+        // resume walks the block to the first real entry at or after it
+        // (ext4b_readdir), so there is no version at which one stops working.
+        return FSDirectoryVerifier(rawValue: 1)
     }
 
     func reclaimItem(_ item: FSItem) async throws {

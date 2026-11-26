@@ -2183,9 +2183,34 @@ int ext4b_readdir(ext4b_device *dev,
         return ENOTDIR;
     }
 
+    /*
+     * Resume at the first entry that starts at or after the cookie, found by
+     * walking that block from its start -- never by reading the cookie
+     * offset as though an entry began there.
+     *
+     * A cookie is the byte offset of the entry after the last one returned,
+     * and it was handed straight to the iterator. That is right only while
+     * the block is unchanged. Delete the entry the cookie names between two
+     * calls -- an `rm` while Finder is part-way through a large folder -- and
+     * ext4 folds its space into the entry before it but leaves its bytes in
+     * place: read at the old offset, the "entry" there is the deleted one,
+     * name and inode intact, and the listing returned a file that no longer
+     * exists. Walking the block's own rec_len chain lands on a real entry.
+     */
     struct ext4_dir_iter it;
-    r = ext4_dir_iterator_init(&it, &dir, cookie);
+    uint32_t dbs = ext4_sb_get_block_size(&fs->sb);
+    r = ext4_dir_iterator_init(&it, &dir, cookie - cookie % dbs);
     if (r != EOK) {
+        ext4_fs_put_inode_ref(&dir);
+        return r;
+    }
+    while (it.curr != NULL && it.curr_off < cookie) {
+        r = ext4_dir_iterator_next(&it);
+        if (r != EOK)
+            break;
+    }
+    if (r != EOK) {
+        ext4_dir_iterator_fini(&it);
         ext4_fs_put_inode_ref(&dir);
         return r;
     }
