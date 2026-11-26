@@ -29,7 +29,11 @@ DATA="$ROOT/build/bin/datafile"
 WORK="$ROOT/build/mountdata"
 MNT="$WORK/mnt"
 DEV=""
-STARTED_AT=$(date +%s)
+# The log checks read from this second on, and `log show --start` counts in
+# whole seconds; a run started the second the last one ended read that run's
+# read-only volume as its own. So the run starts on a fresh second.
+STARTED_AT=$(( $(date +%s) + 1 ))
+while [ "$(date +%s)" -lt "$STARTED_AT" ]; do sleep 0.1; done
 
 [ -x "$DUMP" ] || { echo "build first: make tools"; exit 1; }
 [ -x "$DATA" ] || { echo "build first: make tools"; exit 1; }
@@ -660,24 +664,41 @@ attach_and_mount "$PULLIMG"
 $DATA write "$MNT/before.bin" 8388608 4242 >/dev/null 2>&1
 assert_mounted "before the pull"
 
-# Big enough that it cannot finish inside the delay: at ~70 MB/s on an image,
-# 200 MB completed before the detach on the first attempt and the cell tested
-# nothing at all. The interruption is asserted below rather than assumed --
-# a pull that arrives after the write has finished proves nothing, and would
-# pass quietly forever.
-$DATA write "$MNT/during.bin" 1073741824 4243 >/dev/null 2>&1 &
+# The pull follows the write, not the clock. A fixed sleep before the detach
+# went stale twice: 200 MB finished inside it at ~70 MB/s, and 1 GiB did once
+# checksums moved to the CPU's instruction (~900 MB/s). So the writer gets most
+# of the volume, and the detach comes as soon as 64 MiB of it has landed --
+# early in a write that, at any speed this driver has had, has seconds left.
+# The interruption is still asserted below rather than assumed: a pull that
+# arrives after the write has finished proves nothing, and would pass quietly
+# forever.
+$DATA write "$MNT/during.bin" 3221225472 4243 >/dev/null 2>&1 &
 inflight=$!
-sleep 2
-hdiutil detach "$DEV" -force >/dev/null 2>&1
+waited=0
+while [ "$(stat -f %z "$MNT/during.bin" 2>/dev/null || echo 0)" -lt 67108864 ] &&
+      [ "$waited" -lt 300 ] && kill -0 "$inflight" 2>/dev/null; do
+    sleep 0.1
+    waited=$((waited + 1))
+done
+# A forced detach can still be refused, and once was: the write ran to the end
+# and the volume unmounted cleanly afterwards. So it is retried while the
+# writer runs, and what hdiutil said goes into the verdict.
+pulled_at=$(stat -f %z "$MNT/during.bin" 2>/dev/null || echo 0)
+until detach_out=$(hdiutil detach "$DEV" -force 2>&1); do
+    kill -0 "$inflight" 2>/dev/null || break
+    sleep 0.2
+done
 wait "$inflight" 2>/dev/null; inflight_rc=$?
 umount "$MNT" 2>/dev/null
+hdiutil detach "$DEV" -force >/dev/null 2>&1   # only if the pull never landed
 DEV=""
 
 if [ "$inflight_rc" -ne 0 ]; then
     ok "the write was actually in flight when the device went away (rc=$inflight_rc)"
 else
     bad "the write was actually in flight when the device went away" \
-        "the writer finished before the detach, so this cell tested nothing"
+        "the writer finished before the detach, so this cell tested nothing" \
+        "(file at $((pulled_at / 1048576)) MiB when the pull began; hdiutil: $(tail -1 <<<"$detach_out"))"
 fi
 
 # Remount: the journal replays here, which is the recovery a pull depends on.
@@ -743,8 +764,10 @@ fi
 # upstream of it, not a reason to relax the check.
 echo ""
 echo "the out-of-range guard"
-since=$(( $(date +%s) - STARTED_AT + 5 ))
-logwin=$(/usr/bin/log show --last "${since}s" \
+# From this run's first second (see STARTED_AT), not "the last N seconds plus
+# slack": slack reached back into a run that had just finished, and that run's
+# read-only volume (the last cell below) logs a warning that belongs to it.
+logwin=$(/usr/bin/log show --start "$(date -r "$STARTED_AT" '+%Y-%m-%d %H:%M:%S')" \
          --predicate 'subsystem == "dev.h3ct0r.ext4"' --info 2>/dev/null)
 
 if grep -q "refused a free of" <<<"$logwin"; then
