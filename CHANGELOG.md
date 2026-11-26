@@ -140,15 +140,16 @@ headings to be edited into one.
   in that coupling. Every new block on an extent file is allocated unwritten
   and marked written only after its data is on the medium, so a write that
   fails halfway never leaves another file's old bytes readable.
-- Large copies cost the driver a twentieth of the CPU they did. Checksumming
-  the allocation bitmaps -- recomputed whole for every block allocated -- was
-  88% of it, one byte at a time; it now uses the CPU's CRC32C instruction.
+- Large copies onto an ext4 volume are several times faster and cost the
+  driver a twentieth of the CPU they did. Checksumming the allocation
+  bitmaps -- recomputed whole for every block allocated -- was 88% of it,
+  one byte at a time; it now uses the CPU's CRC32C instruction. Four writers
+  on a disk image went from ~95 MiB/s to 540–810 MiB/s.
 - Finder answers faster during a large copy onto an ext4 volume. Lookups,
   listings and attribute reads no longer queue behind file data already
-  waiting for the core. Measured on a disk image with four writers: p99
-  lookup latency went from 245–270 ms to 90–105 ms, at the same throughput.
-  The typical lookup still waits for a journal commit in progress (~75 ms
-  there).
+  waiting for the core, and the bulk calls they still wait behind are short.
+  Measured on a disk image with four writers: p99 lookup latency went from
+  245–270 ms to 7–11 ms, and the median from ~75 ms to under 2 ms.
 - The Setup Assistant opens on the step that needs attention for anyone
   who has finished it before -- an update that lost the approval opens on
   the approval step. ⌘Q in it asks whether to close the window or quit

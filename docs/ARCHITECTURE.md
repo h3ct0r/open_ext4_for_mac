@@ -191,12 +191,15 @@ together, with no order between them -- and a bulk call is passed over at most
 eight times in a row. Measured with four 256 MiB writers on a disk image,
 timing lookups of absent names (three runs before, five after): p90 about
 175 ms → 85 ms, p99 245–270 ms → 90–105 ms, worst 275–320 ms → usually
-about 100 ms with the odd 200, at the same ~95 MiB/s. The median stays near
-75 ms. That is the one call already running when a lookup arrives: about one
-bulk call in ten is a journal commit with its cache flush, ~80 ms here, and
-the queue spends most of its time inside those. A lookup cannot overtake a
-commit that has started; shortening that wait means letting the executor go
-while the device flushes, which is a change to the journal path, not here.
+about 100 ms with the odd 200, at the same ~95 MiB/s. The median stayed near
+75 ms: the one call already running when a lookup arrives, and about one bulk
+call in ten took ~80 ms. That was checksum work, not the device -- the
+allocation bitmap's CRC32C, recomputed whole for every block allocated, one
+byte at a time, was 88% of the extension's CPU. With the CPU's CRC32C
+instruction (lwext4 0097) the same measurement gives p50 1.3–1.9 ms, p99
+7–11 ms, at 540–810 MiB/s (three runs); four 1 GiB writers, p50 1.3 ms and
+p99 5.8 ms over 384 lookups. A lookup still cannot overtake a bulk call that
+has started, but none of them runs long any more.
 `scripts/lookup_latency.py` measures it; `--other` times an idle second
 volume instead, which tells this executor's queue apart from anything outside
 it.
