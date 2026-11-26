@@ -16,13 +16,19 @@ extension Ext4Volume: FSVolume.PathConfOperations {
     var maximumNameLength: Int { 255 }           // EXT4_NAME_LEN
     var restrictsOwnershipChanges: Bool { true } // chown is superuser-only
     var truncatesLongNames: Bool { false }       // we reject, never silently truncate
-    var maximumXattrSize: Int { Int(bridge.blockSize) }
+    var maximumXattrSize: Int { fileSystemBlockSize }
 
     /// The largest file the block map can address: block size times 2^32
     /// logical blocks. 16 TiB at 4 KiB, but only 16 GiB at 1 KiB -- a fixed
     /// 16 TiB would have overstated a 1 KiB volume by three orders of
     /// magnitude. Matches the EFBIG ceiling the write path now enforces.
-    var maximumFileSize: UInt64 { UInt64(bridge.blockSize) << 32 }
+    var maximumFileSize: UInt64 { UInt64(fileSystemBlockSize) << 32 }
+
+    /// The ext4 block size, from the superblock. Not `bridge.blockSize`,
+    /// which is the DEVICE's sector size and was used for all three limits
+    /// here: 512 for the largest attribute and 2 TiB for the largest file on
+    /// a volume whose write path allows 16 TiB.
+    var fileSystemBlockSize: Int { Int(probe.block_size) }
 }
 
 extension Ext4Volume: FSVolume.Operations {

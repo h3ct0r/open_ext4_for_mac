@@ -72,11 +72,22 @@ extension Ext4Volume: FSVolume.XattrOperations {
         guard let attrName = name.string else { throw Ext4Error.invalid }
 
         return try await executor.run { [self] in
-            var buffer = [UInt8](repeating: 0, count: Int(bridge.blockSize))
+            // The FILESYSTEM's block size, which bounds an attribute value.
+            // This was the device's -- 512 on every stick, card and disk
+            // image -- and the core copies min(buffer, value) while reporting
+            // the value's full length, so any attribute over 512 bytes came
+            // back as its first 512 with no error: a download's
+            // kMDItemWhereFroms, a Finder comment, a custom icon, a Linux
+            // user.* value. Copying the file off the volume then carried the
+            // cut attribute with it.
+            var buffer = [UInt8](repeating: 0, count: fileSystemBlockSize)
             var length = 0
             let rc = ext4b_getxattr(try device, ext4Item.inode,
                                     attrName, &buffer, buffer.count, &length)
             try Ext4Error.check(rc)
+            // Never a prefix: a value that does not fit is an error to
+            // report, not a shorter value to hand back.
+            guard length <= buffer.count else { throw Ext4Error.posix(ERANGE) }
             return Data(buffer.prefix(length))
         }
     }

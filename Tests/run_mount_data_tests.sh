@@ -554,6 +554,16 @@ xattr -w user.k v1 "$MNT/g.txt" 2>/dev/null
 opck "an xattr reads back"                 "$(xattr -p user.k "$MNT/g.txt" 2>/dev/null)" "v1"
 xattr -d user.k "$MNT/g.txt" 2>/dev/null
 opck "an xattr can be removed"             "$(xattr "$MNT/g.txt" 2>/dev/null | grep -c user.k)" "0"
+# A value longer than the device's sector. The extension read attributes into
+# a buffer the size of a DEVICE block, 512 here, and returned the first 512
+# bytes of anything longer as though that were the value. Every value this
+# suite used was a handful of bytes; a real kMDItemWhereFroms is not.
+big=$(python3 -c "import sys; sys.stdout.write('0123456789abcdef' * 125)")
+xattr -w user.big "$big" "$MNT/g.txt" 2>/dev/null
+opck "a 2000-byte xattr reads back whole"  "$(xattr -p user.big "$MNT/g.txt" 2>/dev/null | wc -c | tr -d ' ')" "2001"
+opck "and reads back the same"             "$(xattr -p user.big "$MNT/g.txt" 2>/dev/null)" "$big"
+mkdir "$MNT/rn"; mv "$MNT/rn" "$MNT/rn2"; mv "$MNT/rn2" "$MNT/rn"
+opck "a folder renamed in place is still there" "$([ -d "$MNT/rn" ] && echo y)" "y"
 touch "$MNT/d/x"; echo z > "$MNT/d/y"
 opck "a directory lists what it holds"     "$(ls "$MNT/d" | tr '\n' ' ' | xargs)" "x y"
 python3 -c "
