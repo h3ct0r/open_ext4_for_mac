@@ -58,9 +58,6 @@ extension Ext4Volume: FSVolume.ReadWriteOperations {
             try Ext4Error.check(rc, "write(\(ext4Item.inode) @\(offset))")
             return count
         }
-
-        // Size and mtime just changed on disk; the cached snapshot is stale.
-        ext4Item.invalidate()
         return written
     }
 }
@@ -138,7 +135,6 @@ extension Ext4Volume: FSVolume.XattrOperations {
             }
             try Ext4Error.check(rc, "setxattr(\(attrName))")
         }
-        ext4Item.invalidate()
     }
 
     func xattrs(of item: FSItem) async throws -> [FSFileName] {

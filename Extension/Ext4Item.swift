@@ -31,8 +31,9 @@ final class Ext4Item: FSItem {
     /// directly as FSKit's `fileID`.
     let inode: UInt32
 
-    /// Cached attribute snapshot, refreshed on demand.
-    private var cached: ext4b_attrs?
+    // No attribute cache. There was one, read by nothing: every attribute
+    // request goes to the core, and the kernel keeps its own cache in front
+    // of this. The fifteen calls that "invalidated" it did nothing.
     private let lock = NSLock()
 
     /// Best known parent directory inode.
@@ -66,29 +67,6 @@ final class Ext4Item: FSItem {
     }
 
     var fileID: FSItem.Identifier { FSItem.Identifier(inode: inode) }
-
-    func attributes(from volume: Ext4Volume) throws -> ext4b_attrs {
-        lock.lock()
-        if let cached {
-            lock.unlock()
-            return cached
-        }
-        lock.unlock()
-
-        let fresh = try volume.fetchAttributes(inode: inode)
-        lock.lock()
-        cached = fresh
-        lock.unlock()
-        return fresh
-    }
-
-    /// Drop the cached snapshot. Must be called after anything that changes the
-    /// inode on disk, otherwise FSKit will keep reporting stale size or times.
-    func invalidate() {
-        lock.lock()
-        cached = nil
-        lock.unlock()
-    }
 }
 
 extension ext4b_item_type {

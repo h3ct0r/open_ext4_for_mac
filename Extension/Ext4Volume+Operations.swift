@@ -308,7 +308,6 @@ extension Ext4Volume: FSVolume.Operations {
                                   ext4b_setattr_mask(rawValue: finalMask), &a),
                     "setattr(\(ext4Item.inode))")
             }
-            ext4Item.invalidate()
         }
 
         // Reply with the attributes that were actually changed, not an empty
@@ -453,7 +452,6 @@ extension Ext4Volume: FSVolume.Operations {
             return created
         }
 
-        dir.invalidate()
         let created = item(for: inode)
         created.parent = dir.inode
         return (created, name)
@@ -488,7 +486,6 @@ extension Ext4Volume: FSVolume.Operations {
             return created
         }
 
-        dir.invalidate()
         let link = item(for: inode)
         link.parent = dir.inode
         return (link, name)
@@ -511,8 +508,6 @@ extension Ext4Volume: FSVolume.Operations {
             try Ext4Error.check(rc, "hardlink")
         }
 
-        target.invalidate()
-        dir.invalidate()
         return name
     }
 
@@ -577,9 +572,6 @@ extension Ext4Volume: FSVolume.Operations {
         if unreferenced {
             notePendingRelease(victim.inode)
         }
-
-        victim.invalidate()
-        dir.invalidate()
     }
 
     func renameItem(_ item: FSItem,
@@ -639,10 +631,6 @@ extension Ext4Volume: FSVolume.Operations {
         // the parent FSKit is told about must be that one, not the folder it
         // left.
         (item as? Ext4Item)?.parent = dst.inode
-        (item as? Ext4Item)?.invalidate()
-        (overItem as? Ext4Item)?.invalidate()
-        src.invalidate()
-        dst.invalidate()
         return destinationName
     }
 

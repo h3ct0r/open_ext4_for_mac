@@ -62,9 +62,6 @@ extension Ext4Volume: FSVolume.PreallocateOperations {
         // Without the persist flag the space is on loan: FSKit deactivates
         // the item when its last user goes, and the trim there returns it.
         notePreallocation(ext4Item.inode, persistent: flags.contains(.persist))
-
-        // alloc_size changed; the cached attributes are stale.
-        ext4Item.invalidate()
         return allocated
     }
 }
