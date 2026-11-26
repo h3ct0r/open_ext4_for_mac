@@ -125,6 +125,12 @@ headings to be edited into one.
 
 ### Changed
 
+- Finder answers faster during a large copy onto an ext4 volume. Lookups,
+  listings and attribute reads no longer queue behind file data already
+  waiting for the core. Measured on a disk image with four writers: p99
+  lookup latency went from 245–270 ms to 90–105 ms, at the same throughput.
+  The typical lookup still waits for a journal commit in progress (~75 ms
+  there).
 - The Setup Assistant opens on the step that needs attention for anyone
   who has finished it before -- an update that lost the approval opens on
   the approval step. ⌘Q in it asks whether to close the window or quit

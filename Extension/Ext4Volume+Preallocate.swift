@@ -44,7 +44,9 @@ extension Ext4Volume: FSVolume.PreallocateOperations {
         // the space goes at the file's physical end. Physical, not logical:
         // repeated calls must not re-cover the same already-preallocated
         // range, and allocated-past-EOF is exactly what alloc_size tracks.
-        let allocated = try await executor.run { [self] in
+        // Bulk: it allocates a copy's worth of blocks, and it must not
+        // overtake the writes queued ahead of it for the same file.
+        let allocated = try await executor.run(.bulk) { [self] in
             var a = ext4b_attrs()
             try Ext4Error.check(ext4b_getattr(try device, ext4Item.inode, &a),
                                 "getattr(\(ext4Item.inode))")

@@ -110,7 +110,9 @@ final class Ext4Volume: FSVolume {
     func trimIfPending(_ inode: UInt32) async {
         let owes = withItems { trimOnDeactivate.remove(inode) != nil }
         guard owes else { return }
-        try? await executor.run { [self] in
+        // Bulk, like the rest below that free space: behind any data still
+        // queued for this file, never ahead of it.
+        try? await executor.run(.bulk) { [self] in
             try Ext4Error.check(ext4b_trim_preallocation(try device, inode),
                                 "trim preallocation \(inode)")
         }
@@ -128,7 +130,7 @@ final class Ext4Volume: FSVolume {
         guard waiting else { return false }
 
         do {
-            try await executor.run { [self] in
+            try await executor.run(.bulk) { [self] in
                 try Ext4Error.check(ext4b_release_inode(try device, inode),
                                     "release inode \(inode)")
             }
@@ -153,7 +155,7 @@ final class Ext4Volume: FSVolume {
 
         for inode in waiting {
             do {
-                try await executor.run { [self] in
+                try await executor.run(.bulk) { [self] in
                     try Ext4Error.check(ext4b_release_inode(try device, inode),
                                         "release inode \(inode)")
                 }

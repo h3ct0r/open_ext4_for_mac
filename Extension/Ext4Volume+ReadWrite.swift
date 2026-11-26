@@ -2,9 +2,9 @@
 //  Ext4Volume+ReadWrite.swift
 //  SPDX-License-Identifier: GPL-3.0-or-later
 //
-//  The byte-copy I/O path. Used for inodes the kernel cannot map directly:
-//  ext2/ext3 indirect-block files and inline-data inodes. Everything else goes
-//  through the kernel-offloaded extent path instead.
+//  The byte-copy I/O path: every file's data, while kernel-offloaded I/O is
+//  out of the build (`Ext4Volume.vendsKernelOffloadedIO`). Reads and writes
+//  take the executor's bulk lane, so a lookup does not queue behind a copy.
 //
 
 import Foundation
@@ -20,7 +20,7 @@ extension Ext4Volume: FSVolume.ReadWriteOperations {
         guard let ext4Item = item as? Ext4Item else { throw Ext4Error.invalid }
         guard length > 0 else { return 0 }
 
-        return try await executor.run { [self] in
+        return try await executor.run(.bulk) { [self] in
             var got = 0
             let rc = try buffer.withUnsafeMutableBytes { raw -> Int32 in
                 ext4b_read(try device, ext4Item.inode,
@@ -49,7 +49,7 @@ extension Ext4Volume: FSVolume.ReadWriteOperations {
             Ext4Log.io.info("\(line, privacy: .public)")
         }
 
-        let written = try await executor.run { [self] in
+        let written = try await executor.run(.bulk) { [self] in
             var count = 0
             let rc = try contents.withUnsafeBytes { raw -> Int32 in
                 ext4b_write(try device, ext4Item.inode, UInt64(offset),

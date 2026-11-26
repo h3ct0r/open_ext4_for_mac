@@ -178,6 +178,27 @@ double-freed a block-cache buffer and hung the volume. `Ext4Volume.populate`
 documents that it must run on the executor, and the unmount path counts
 concurrent entries and reports any it saw.
 
+One call at a time does not have to mean first come, first served. File data
+goes through the core as well (kernel-offloaded I/O is out of the build), so a
+copy keeps twenty-odd 1 MiB writes waiting, and a lookup that joined the back
+of that line waited for all of them. The executor has two lanes: `bulk` for
+reads, writes, preallocation, sync and the calls that free an inode's space,
+and `interactive` for everything else, which is picked first. Only calls that
+are waiting at the same time trade places -- calls FSKit had in flight
+together, with no order between them -- and a bulk call is passed over at most
+eight times in a row. Measured with four 256 MiB writers on a disk image,
+timing lookups of absent names (three runs before, five after): p90 about
+175 ms → 85 ms, p99 245–270 ms → 90–105 ms, worst 275–320 ms → usually
+about 100 ms with the odd 200, at the same ~95 MiB/s. The median stays near
+75 ms. That is the one call already running when a lookup arrives: about one
+bulk call in ten is a journal commit with its cache flush, ~80 ms here, and
+the queue spends most of its time inside those. A lookup cannot overtake a
+commit that has started; shortening that wait means letting the executor go
+while the device flushes, which is a change to the journal path, not here.
+`scripts/lookup_latency.py` measures it; `--other` times an idle second
+volume instead, which tells this executor's queue apart from anything outside
+it.
+
 `volumeStatistics` is the single deliberate exception. FSKit declares it
 synchronous, so there is nowhere to await, and blocking a kernel thread on the
 executor would deadlock whenever the executor was busy. It is safe only because

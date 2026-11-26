@@ -186,7 +186,9 @@ extension Ext4Volume: FSVolume.Operations {
 
     func synchronize(flags: FSSyncFlags) async throws {
         guard !isReadOnly else { return }
-        try await executor.run { [self] in
+        // Bulk, behind the writes already waiting: a sync that overtook
+        // them would commit without the data it was asked to make durable.
+        try await executor.run(.bulk) { [self] in
             // FSKit issues this after unmount() has already closed the volume.
             // Everything was flushed on the way out, so there is nothing left
             // to do and nothing to report.
