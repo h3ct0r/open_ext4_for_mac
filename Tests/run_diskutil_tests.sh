@@ -109,8 +109,11 @@ fi
 # when it is root, keeping the effective uid, so one process can both find a
 # per-user module and open a root-owned device. If a macOS update removes it,
 # this cell is where that shows up rather than in a user's failed erase.
-if strings /sbin/newfs_fskit 2>/dev/null | grep -q "SUDO_UID" \
-   && nm -u /sbin/newfs_fskit 2>/dev/null | grep -q "_setreuid"; then
+# Captured, then matched: `strings | grep -q` under pipefail reads a match
+# as a miss once the output outgrows a pipe buffer.
+nf_strings=$(strings /sbin/newfs_fskit 2>/dev/null)
+nf_undef=$(nm -u /sbin/newfs_fskit 2>/dev/null)
+if grep -q "SUDO_UID" <<<"$nf_strings" && grep -q "_setreuid" <<<"$nf_undef"; then
   ok "newfs_fskit still reads SUDO_UID and calls setreuid"
 else
   bad "newfs_fskit still reads SUDO_UID and calls setreuid" \

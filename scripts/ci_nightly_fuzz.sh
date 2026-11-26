@@ -64,12 +64,21 @@ campaign() {
     # `|| true`, deliberately: libFuzzer exits non-zero for a crash, and the
     # workflow's fuzz-check step is the judge of what the crashes directory
     # holds. What must NOT be swallowed is the merge on either side.
-    local mode secs
+    # And what IS judged here: that the fuzzer ran at all. A harness that
+    # dies at start-up, a corpus it cannot load, a flag it rejects -- each
+    # exits non-zero, which the `|| true` swallows, and leaves no artifact,
+    # which fuzz-check reads as a clean night. libFuzzer's status lines
+    # begin "#<executions>:", so the last one says how many inputs ran.
+    local mode secs execs idle=""
     for mode in fuzz fuzz-rw; do
         secs=$ro; [ "$mode" = fuzz-rw ] && secs=$rw
         echo "::group::$mode for ${secs}s x $jobs children"
         make "$mode" FUZZ_TIME="$secs" FUZZ_JOBS="$jobs" \
-            ${make_args[@]+"${make_args[@]}"} || true
+            ${make_args[@]+"${make_args[@]}"} 2>&1 \
+            | tee ".fuzz/logs/campaign-$mode.txt" || true
+        execs=$(grep -oE '^#[0-9]+' ".fuzz/logs/campaign-$mode.txt" | tail -1 | tr -d '#')
+        echo "$mode: ${execs:-0} inputs run"
+        [ "${execs:-0}" -gt 0 ] || idle="$idle $mode"
         resources "$mode"
         echo "::endgroup::"
     done
@@ -77,6 +86,11 @@ campaign() {
     echo "::group::distil what the campaign added"
     distil
     echo "::endgroup::"
+
+    if [ -n "$idle" ]; then
+        echo "::error::the fuzzer ran no inputs in:$idle -- see .fuzz/logs/campaign-*.txt"
+        exit 1
+    fi
 
     local budget="${FUZZ_CORPUS_BUDGET_MB:-1024}" over=0 mb
     for mode in ro rw; do

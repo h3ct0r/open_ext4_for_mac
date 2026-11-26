@@ -79,7 +79,10 @@ new_vol
 "$DUMP" "$IMG" create /f.bin >/dev/null 2>&1
 "$DUMP" "$IMG" prealloc /f.bin 0 65536 >/dev/null 2>&1
 "$DUMP" "$IMG" truncate /f.bin 65536 >/dev/null 2>&1     # size now covers it
-if "$DUMP" "$IMG" cat /f.bin 2>/dev/null | grep -q "SECRET"; then
+# Counted, not `grep -q`: a match makes -q exit at once, the 64 KB still
+# being written then dies of SIGPIPE, and under pipefail that reads as "no
+# match" -- the one outcome this cell must never report by accident.
+if [ "$("$DUMP" "$IMG" cat /f.bin 2>/dev/null | grep -ac "SECRET")" != 0 ]; then
   bad "preallocated space reads as zeros, not old contents"
 else
   ok "preallocated space reads as zeros, not old contents"
