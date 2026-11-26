@@ -742,6 +742,20 @@ else
   bad "three files share one attribute block, and e2fsck calls it clean" "the fixture could not be built"
 fi
 
+# A replace that cannot be stored must leave what was there. The value moves
+# from the inode body to a block when it outgrows the body; when it outgrew
+# the block too, the body's copy was removed anyway, and "no space left" also
+# meant the attribute was gone. No journal, so nothing rolls the failure back
+# and what the call itself left behind is what is read.
+keep_img="$TMP/keep.img"
+rm -f "$keep_img"; dd if=/dev/zero of="$keep_img" bs=1024 count=4096 2>/dev/null
+if mke2fs -q -F -t ext4 -b 1024 -O ^has_journal "$keep_img" >/dev/null 2>&1; then
+  IMG="$keep_img"
+  op "create for replace" create /f && op "setxattr small" setxattr /f user.a small && ok "an attribute in the inode body"
+  op_must_fail "a value no block can hold is refused" "space" setxattr /f user.a "$(python3 -c "import sys; sys.stdout.write('B' * 4000)")"
+  expect_eq "and the value it could not replace is still there" "small" "$("$DUMP" "$IMG" getxattr /f user.a 2>/dev/null | tail -1)"
+fi
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

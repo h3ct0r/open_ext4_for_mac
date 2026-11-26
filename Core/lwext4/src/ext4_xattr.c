@@ -1799,9 +1799,22 @@ int ext4_xattr_set(struct ext4_inode_ref *inode_ref, uint8_t name_index,
 		if (ret == ENOSPC) {
 			if (!block_found) {
 				ret = ext4_xattr_block_set(inode_ref, &i, false);
-				ibody_finder.i.value = NULL;
-				ext4_xattr_set_entry(&ibody_finder.i,
-						     &ibody_finder.s, false);
+				/*
+				 * The value now lives in the block, so the
+				 * copy in the inode body goes -- when it does
+				 * live in the block. This removed it whatever
+				 * the block set had answered: a replace too
+				 * big for the body AND for the block failed
+				 * ENOSPC and took the old value with it, so
+				 * "no space left" also meant "and what you
+				 * had is gone".
+				 */
+				if (ret == EOK) {
+					ibody_finder.i.value = NULL;
+					ext4_xattr_set_entry(&ibody_finder.i,
+							     &ibody_finder.s,
+							     false);
+				}
 				inode_ref->dirty = true;
 			}
 
