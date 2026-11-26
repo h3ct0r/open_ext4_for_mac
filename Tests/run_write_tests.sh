@@ -846,6 +846,33 @@ for gen in ext4 ext3 ext2; do
 done
 rm -f "$TMP/fill.bin"
 
+# =============================================================== accounting ==
+echo
+echo "space a truncate must not strand, and the link limit"
+# A write of a megabyte or more takes blocks ahead of itself and trims them
+# at unmount. Every truncate made the driver forget it had -- including one
+# to the size the file already has, which frees nothing: the blocks stayed on
+# the file with nobody left to trim them.
+acct_img="$TMP/acct.img"
+rm -f "$acct_img"; dd if=/dev/zero of="$acct_img" bs=1048576 count=512 2>/dev/null
+"$DUMP" "$acct_img" format 4 4096 ACCT >/dev/null 2>&1
+dd if=/dev/urandom of="$TMP/r3m.bin" bs=1000 count=3000 2>/dev/null
+printf 'put /same %s\ntruncate /same 3000000\n' "$TMP/r3m.bin" > "$TMP/acct.txt"
+"$DUMP" "$acct_img" script "$TMP/acct.txt" >/dev/null 2>&1
+alloc=$("$DUMP" "$acct_img" extents /same 2>/dev/null | sed -n 's/.*alloc=\([0-9]*\).*/\1/p' | head -1)
+expect_eq "a truncate to the same size leaves no blocks past the end" "3002368" "$alloc"
+IMG="$acct_img"; fsck_clean "after a same-size truncate" && ok "e2fsck clean after a same-size truncate"
+
+new_image ext4_4k
+debugfs -w -R "sif /docs/hello.txt links_count 65000" "$IMG" >/dev/null 2>&1
+out=$("$DUMP" "$IMG" ln /docs/hello.txt /one-too-many 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && grep -qi "too many links" <<<"$out"; then
+  ok "the 65001st link to a file is refused (EMLINK)"
+else
+  bad "the 65001st link to a file is refused (EMLINK)" "rc=$rc: $(grep -v '^\[core' <<<"$out" | tail -1)"
+fi
+expect_eq "and the count stays at the limit" "65000" "$(dbg_field /docs/hello.txt Links)"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

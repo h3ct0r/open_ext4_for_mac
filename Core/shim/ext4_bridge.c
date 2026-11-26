@@ -2673,6 +2673,11 @@ bool ext4b_is_writable(ext4b_device *dev)
  * ext4.c. We reach the same state through fs->jbd_journal / fs->curr_trans.
  */
 
+/* The superblock's two free counts as they stood when the open transaction
+ * began. One volume per process, like the transaction itself. */
+static uint64_t g_txn_free_blocks;
+static uint32_t g_txn_free_inodes;
+
 static int txn_begin(struct ext4_fs *fs)
 {
 #if CONFIG_JOURNALING_ENABLE
@@ -2682,6 +2687,9 @@ static int txn_begin(struct ext4_fs *fs)
             return ENOMEM;
         fs->curr_trans = trans;
         atomic_store(&g_txn_owner, (uintptr_t)pthread_self());
+        /* What txn_abort puts back; see there. */
+        g_txn_free_blocks = ext4_sb_get_free_blocks_cnt(&fs->sb);
+        g_txn_free_inodes = ext4_get32(&fs->sb, free_inodes_count);
     } else if (fs->jbd_journal) {
         /* A transaction was already open, which is the normal case under
          * batching: one transaction spans many operations before it commits.
@@ -2726,6 +2734,17 @@ static void txn_abort(struct ext4_fs *fs)
         jbd_journal_free_trans(fs->jbd_journal, fs->curr_trans, true);
         fs->curr_trans = NULL;
         atomic_store(&g_txn_owner, 0);
+        /*
+         * The abort discards every block the transaction dirtied, bitmaps
+         * and descriptors included -- but the superblock's free counts live
+         * in memory, outside the journal, and each allocation had already
+         * been subtracted from them. A write that took every free block and
+         * then failed left the volume saying 0 free with 100 free: df said
+         * full, the next write was refused, and the unmount wrote the wrong
+         * count to the medium ("Free blocks count wrong (0, counted=100)").
+         */
+        ext4_sb_set_free_blocks_cnt(&fs->sb, g_txn_free_blocks);
+        ext4_set32(&fs->sb, free_inodes_count, g_txn_free_inodes);
     }
 #endif
 }
@@ -3432,6 +3451,16 @@ int ext4b_hardlink(ext4b_device *dev,
         ext4_fs_put_inode_ref(&child);
         ext4_fs_put_inode_ref(&parent);
         return txn_finish(dev, fs, EPERM);
+    }
+
+    /* ext4 counts a file's links in sixteen bits and stops at 65000. One
+     * more used to be given anyway: past 65000 with no error, and at 65535
+     * the count wrapped to 0, so the next unlink freed an inode that still
+     * had sixty-five thousand names. link(2) answers EMLINK. */
+    if (ext4_inode_get_links_cnt(child.inode) >= EXT4_LINK_MAX) {
+        ext4_fs_put_inode_ref(&child);
+        ext4_fs_put_inode_ref(&parent);
+        return txn_finish(dev, fs, EMLINK);
     }
 
     /* Refuse to shadow an existing name -- link(2) returns EEXIST, and
@@ -4963,11 +4992,6 @@ int ext4b_truncate(ext4b_device *dev, uint32_t inode, uint64_t new_size)
 {
     WRITE_PROLOGUE(dev, fs);
 
-    /* A truncate settles this inode's blocks itself, and a shrink frees the
-     * very ones a reservation was pointing at. Anything the table still
-     * believes about it is stale from here. */
-    resv_forget(dev, inode);
-
     int r = txn_begin(fs);
     if (r != EOK)
         return r;
@@ -4990,6 +5014,14 @@ int ext4b_truncate(ext4b_device *dev, uint32_t inode, uint64_t new_size)
     uint64_t old_size = ext4_inode_get_size(&fs->sb, ref.inode);
 
     if (new_size < old_size) {
+        /* A shrink frees the very blocks a write-ahead reservation was
+         * pointing at, so what the table believes about this inode is stale
+         * from here. Only a shrink: this forgot the reservation for every
+         * truncate, and one to the same size or a larger one frees nothing --
+         * so the blocks stayed on the file with nobody left to trim them, and
+         * a 300 KB file ejected holding 8 MB. Every save that sets the size
+         * it already has did that. */
+        resv_forget(dev, inode);
         r = ext4_fs_truncate_inode(&ref, new_size);
     } else if (new_size > old_size) {
         /* Only a hole reads back as zeroes; anything already allocated past
