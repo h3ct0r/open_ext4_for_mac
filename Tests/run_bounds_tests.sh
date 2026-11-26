@@ -670,6 +670,30 @@ else
   bad "hostile fixture 0032 unpacks"
 fi
 
+# --- an attribute name that is only a prefix -----------------------------------
+echo
+echo "a POSIX ACL attribute that carries a name"
+# "system.posix_acl_access" names its attribute by itself. The name parser
+# matched anything that merely began with it and returned a length with no
+# name; the lookup compared that many bytes at address zero (fixture 0033).
+if hostile_img 0033 "$ALIMG"; then
+  listed=$("$DUMP" "$ALIMG" xattr /f 2>/dev/null | awk 'NF{print $1}' | grep '^system\.posix_acl_access' | head -1)
+  out=$("$DUMP" "$ALIMG" getxattr /f "${listed:-system.posix_acl_accesssmall}" 2>&1); rc=$?
+  if [ "$rc" -lt 128 ]; then
+    ok "reading back the name listxattr printed does not crash (${listed:-none listed})"
+  else
+    bad "reading back the name listxattr printed does not crash" "rc=$rc"
+  fi
+  out=$("$DUMP" "$ALIMG" getxattr /f system.posix_acl_access 2>&1); rc=$?
+  if [ "$rc" -lt 128 ]; then
+    ok "and the bare ACL name is still a name of its own (rc=$rc)"
+  else
+    bad "and the bare ACL name is still a name of its own" "rc=$rc"
+  fi
+else
+  bad "hostile fixture 0033 unpacks"
+fi
+
 # --- two xattrs on one inode list cleanly -------------------------------------
 echo
 echo "two extended attributes on one inode"

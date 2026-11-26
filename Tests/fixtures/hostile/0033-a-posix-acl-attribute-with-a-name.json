@@ -1,0 +1,18 @@
+{
+  "id": "0033",
+  "slug": "a-posix-acl-attribute-with-a-name",
+  "found_by": "the nightly fuzzer, eight nights between 2026-10-11 and 2026-11-23 (crash-a83cefa2, -bdc85f9e, -32f4b322, -cae7d883, -a848f520, -a465485c, -19ccce03, -4b28e810): SEGV in _platform_memcmp from ext4_xattr_find_entry. Those inputs also carry 0029's block count; this is the same lookup on a volume with nothing else wrong.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 128 -O ^64bit -E lazy_itable_init=0,lazy_journal_init=0 on 4 MiB (journal, metadata_csum, flex_bg), one file /f written with debugfs; e2fsck clean; /f given a 600-byte user.small with debugfs ea_set, which puts it in an attribute block (1123)",
+  "edits": [
+    {
+      "what": "the entry's e_name_index in the attribute block",
+      "from": "1 (user)",
+      "to": "2 (posix_acl_access)",
+      "note": "index 2 names its attribute by itself and carries no name; this entry keeps its five-byte one. Block checksum re-stamped."
+    }
+  ],
+  "symptom": "listxattr printed the entry as 'system.posix_acl_accesssmall'. Reading that name back split it at the prefix 'system.posix_acl_access', which matched anything beginning with it: name length 5, name pointer NULL. ext4_xattr_find_entry found an entry of the same index and length and compared five bytes at address zero. The walk every reader does -- list, then read each -- crashed the driver.",
+  "fixed_by": "lwext4 0091 (docs/lwext4-changes.md) -- a prefix that takes no name matches only the whole name, so the longer name falls to 'system.' as it should; and the lookup never compares through a NULL name",
+  "reproduce": "build/bin/ext4dump <img> getxattr /f system.posix_acl_accesssmall   # SIGSEGV without 0091, 'Attribute not found' with it",
+  "note_on_detection": "Any build: a NULL dereference faults with or without a sanitizer, in the hostile suite's getxattr and walk verbs and in the harness replay."
+}

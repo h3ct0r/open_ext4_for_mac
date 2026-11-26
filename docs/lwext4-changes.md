@@ -127,6 +127,7 @@ build and logging. Untagged rows are plumbing the shim needed.
 | `0088-a-reserved-inode-the-bitmap-calls-free-is-not-handed-out` | **Bug fix, corruption.** `ext4_ialloc_alloc_inode` took the first clear bit in a group's inode bitmap, whatever it was. With the reserved inodes' bits cleared in group 0 -- a few bytes of damage on a volume that passes every gate -- a `mkdir` was given inode 1, the bad-blocks inode, and the next create inode 3: written over, with no error and no log line. The nightly's version went on to truncate "its" inode 1 and tripped the allocator's assert 24 s later. An inode below `s_first_ino` found free in group 0 is now corruption and the allocation fails `EIO`, the kernel's `reserved inode found cleared`. `ext4_mkfs` takes the eleven reserved inodes from the same allocator, so it says so while it does (`fs->allocating_reserved_inodes`). Hostile fixture 0030; `run_bounds_tests.sh` is the red-first test. |
 | `0089-a-block-the-filesystem-lives-in-is-not-handed-out` | **Bug fix, corruption.** `ext4_balloc_alloc_block` believed the block bitmap. With the superblock's and the descriptor table's bits clear in group 0, a `mkdir` in the root took the allocator's goal -- the first block of the group -- and wrote a directory block over the superblock, and the next allocation took the group descriptors. Where the answer was block 0, the caller asserted on it instead: the nightly's most frequent crash in 11/2026. Before a bit is set, the block is now checked against the superblock, the descriptor table, the end of the volume and the group's own bitmaps and inode table; one of those found free fails the allocation `EIO` with nothing written, as a bitmap that fails its checksum already does. The kernel's rule, `ext4_mb_mark_diskspace_used`: "Allocating blocks which overlap fs metadata". Hostile fixture 0031. |
 | `0090-an-append-that-is-answered-block-zero-is-an-error` | **Bug fix, availability.** Both append forms in `ext4_fs.c` asserted that the block they were handed was not 0 -- on a number that comes off the medium. The block past an inode's size can already be mapped by an extent the size does not cover, and an extent whose physical start is 0 maps it there: the create that filled a directory's first block aborted the driver (`ext4_fs.c:1881`), with every gate passed and a healthy bitmap. Both now return `EIO`, and `ext4_extent_get_blocks` no longer returns `EOK` when the allocator gave it no block and no error. Hostile fixture 0032. |
+| `0091-an-attribute-prefix-that-takes-no-name-is-the-whole-name` | **Bug fix, memory safety.** `ext4_extract_xattr_name` matched a prefix that carries no name of its own -- `system.posix_acl_access`, `system.posix_acl_default` -- against anything that merely began with it, reported the remainder as a name length, and returned NULL for the name. As soon as the inode held an entry of that index and that length, `ext4_xattr_find_entry` compared that many bytes at address zero: SIGSEGV, in the release build too, from the list-then-read walk every reader does. Eight nights of the nightly between 10-11 and 11-23. Such a prefix now matches only the whole name, so a longer one falls to `system.` as it should, and the lookup never compares through a NULL name. Hostile fixture 0033. |
 
 Everything except 0001, 0003, 0010 and 0016 is a genuine upstream defect and worth
 sending upstream — with two honest exceptions: 0043 and 0044 fix regressions that 0041
@@ -210,3 +211,14 @@ project's whole life because ARM64 does not fault on a misaligned pointer
 load and no offline suite ran a listxattr of a two-attribute inode under
 UBSan. Fixture 0021 is that healthy volume, and the bounds suite builds the
 same one on every run.
+
+0088 to 0091 are the nightly's November. It was red on twenty-five nights of
+thirty-seven with three stacks and a row of slow units, and all of them
+turned out to be one thing: a superblock whose block count had a high half
+on a volume without `64bit`, which the probe measured one way and lwext4
+another. That is fixed in the shim's gate, with a second gate for group
+descriptors that point outside the volume. These four are what the bad
+geometry had been reaching, each reachable without it from a few bytes of
+ordinary damage: two allocators that believed their bitmaps, an assert on a
+number off the medium, and a name parser that returned a length with no
+name.

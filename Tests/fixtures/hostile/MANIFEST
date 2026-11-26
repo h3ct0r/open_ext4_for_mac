@@ -56,3 +56,4 @@
 0030-reserved-inodes-the-bitmap-calls-free.img.gz  rw    probe,ls+/,check  0088  group 0's inode bitmap with the reserved inodes' bits clear; a mkdir was given inode 1, the bad-blocks inode, and said nothing
 0031-a-block-bitmap-that-calls-the-superblock-free.img.gz  rw    probe,ls+/,check  0089  group 0's block bitmap with the superblock's and the descriptor table's bits clear; a mkdir wrote its directory block over them
 0032-an-extent-that-maps-to-block-zero.img.gz  rw    probe,ls+/,check  0090  the root directory's block past its size already mapped, to physical block 0; the create that fills the first block asserted (ext4_fs.c:1881)
+0033-a-posix-acl-attribute-with-a-name.img.gz  ro    probe,ls+/,xattr+/f,getxattr+/f+system.posix_acl_accesssmall,walk+/,check  0091  an attribute entry of index posix_acl_access that carries a name; listing it and reading the listed name back compared five bytes at address zero -- eight nights of the nightly

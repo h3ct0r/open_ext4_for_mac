@@ -259,6 +259,20 @@ const char *ext4_extract_xattr_name(const char *full_name, size_t full_name_len,
 		    !memcmp(full_name, prefix_tbl[i].prefix, prefix_len)) {
 			bool require_name =
 			    prefix_tbl[i].prefix[prefix_len - 1] == '.';
+			/*
+			 * A prefix that takes no name is the whole name or it
+			 * is not this prefix. "system.posix_acl_access" matched
+			 * anything that merely began with it, reported the
+			 * rest as a name length, and returned NULL for the
+			 * name itself: the lookup then compared that many
+			 * bytes at address zero as soon as the inode held an
+			 * entry of the same index and length (SEGV in
+			 * ext4_xattr_find_entry, eight nights of the nightly).
+			 * Falling through hands "system.posix_acl_accessX" to
+			 * the "system." row, which is what it is.
+			 */
+			if (!require_name && full_name_len != prefix_len)
+				continue;
 			*name_index = prefix_tbl[i].name_index;
 			if (name_len)
 				*name_len = full_name_len - prefix_len;
@@ -482,7 +496,8 @@ static void ext4_xattr_find_entry(struct ext4_xattr_info *i,
 		const char *name = EXT4_XATTR_NAME(entry);
 		if (name_len == i->name_len &&
 		    entry->e_name_index == i->name_index &&
-		    !memcmp(name, i->name, name_len)) {
+		    (name_len == 0 ||
+		     (i->name && !memcmp(name, i->name, name_len)))) {
 			s->here = entry;
 			s->not_found = false;
 			i->value_len = to_le32(entry->e_value_size);
