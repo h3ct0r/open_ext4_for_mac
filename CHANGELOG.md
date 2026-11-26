@@ -60,6 +60,34 @@ headings to be edited into one.
   so a stuck eject left it on "Ejecting…".
 - `make uninstall` cut a mount point at its first space and removed the app
   from under the running agent.
+- **A power cut after deleting a file and writing another could bring the
+  deleted file back holding the new file's data.** Blocks freed by a delete
+  or a truncate were reused, and written to, before the delete had been
+  committed to the journal. The driver now commits first (lwext4 0095).
+- A file replaced by a rename while another program had it open -- the way
+  most applications save -- lost its inode at once; the open program then
+  read and wrote whichever file was created next. The replaced file is now
+  kept until it is closed, and every removed file until macOS lets go of it.
+- On ext2 and ext3 volumes, writing into a hole (truncate a file up and
+  write into it, or seek past the end) failed with an I/O error (lwext4
+  0094).
+- Owners above 65535 read back as a different user, and `chown` wrote half
+  the number. Dates before 1970 and after 2038 read back wrong; times lost
+  their nanoseconds, so `rsync` re-sent every file on every run; a copied
+  file's creation date was the moment of the copy.
+- A create or `mkdir` refused because the volume was full could leave a
+  half-made inode or a name pointing at nothing, for `e2fsck` to find.
+- Saving a file at the size it already had could leave megabytes allocated
+  past its end until `e2fsck`; a 65001st hard link was allowed.
+- Plugging in a disk with a great many files showed nothing in Finder for
+  minutes: the check macOS runs before every mount walked the whole tree. It
+  now stops after five seconds and says the walk was partial.
+- `Ext4Mac last-error` told the owner of a healthy but unsupported disk to
+  run `e2fsck`, and gave no advice for a failed mount or eject. The advice
+  follows the reason, and an old record says how old it is.
+- "Quit and Reopen from Applications" quit and reopened nothing; the Setup
+  Assistant's buttons could be clicked twice while working, attaching the
+  sample volume twice.
 
 ### Changed
 
