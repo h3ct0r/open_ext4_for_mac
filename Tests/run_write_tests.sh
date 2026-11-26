@@ -222,6 +222,32 @@ op "mv unindexed dir"   mv /docs/nested /empty_dir/nested && ok "move a director
 dotdot="$(debugfs -R "ls -l /empty_dir/nested" "$IMG" 2>/dev/null | awk '$NF == ".." { print $1 }')"
 expect_eq "its \"..\" names the new parent" "$(dbg_field /empty_dir Inode)" "$dotdot"
 
+# Renaming a directory where it stands -- renaming a folder in Finder -- moves
+# no ".." and changes no link count. The driver added a link to the parent on
+# every one ("Inode 2 ref count is 6, should be 5", and 7 after the next).
+# Never tested: every directory this suite renamed, it also moved. Both kinds
+# of directory, since the two take different paths: ours, indexed from birth,
+# and debugfs's.
+root_links="$(dbg_field / Links)"
+op "mkdir /stay"        mkdir /stay && ok "create a directory to rename in place"
+op "mv dir in place"    mv /stay /stayed && ok "rename a directory within its parent"
+op "mv dir in place x2" mv /stayed /stay && ok "and back again"
+expect_eq "the parent's link count moved by the mkdir only" "$((root_links + 1))" "$(dbg_field / Links)"
+op "mv linux dir in place" mv /empty_dir /still_empty && ok "rename a directory Linux made within its parent"
+expect_eq "and the parent's link count did not move" "$((root_links + 1))" "$(dbg_field / Links)"
+
+# rename(2): "If oldpath and newpath are existing hard links referring to the
+# same file, then rename() does nothing and returns a success status." It
+# removed the source and left the destination's name in the directory twice
+# ("Duplicate entry 'h2' found").
+op "create /h1"         create /h1 && ok "create a file with two names"
+op "ln /h1 /h2"         ln /h1 /h2 && ok "second name"
+op "mv /h1 /h2"         mv /h1 /h2 && ok "renaming one hard link over the other succeeds"
+names="$(debugfs -R "ls -l /" "$IMG" 2>/dev/null | awk '$NF == "h1" || $NF == "h2" { print $NF }' | sort | tr '\n' ' ')"
+expect_eq "and does nothing: both names, once each" "h1 h2 " "$names"
+op "mv /h1 /h1"         mv /h1 /h1 && ok "renaming a name to itself succeeds"
+expect_eq "and the file still has two links" "2" "$(dbg_field /h1 Links)"
+
 # ==================================================================== links ==
 echo
 echo "links"

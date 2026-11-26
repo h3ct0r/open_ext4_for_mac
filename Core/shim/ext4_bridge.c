@@ -2893,7 +2893,7 @@ static int link_child(struct ext4_fs *fs,
                       struct ext4_inode_ref *parent,
                       struct ext4_inode_ref *child,
                       const char *name, uint32_t name_len,
-                      bool rename)
+                      bool rename, bool reparent)
 {
     if (name_len > EXT4_DIRECTORY_FILENAME_LEN)
         return ENAMETOOLONG;
@@ -2937,8 +2937,13 @@ static int link_child(struct ext4_fs *fs,
         return EOK;
     }
 
-    /* Re-parenting an existing directory: repoint its "..". */
-    if (is_dir) {
+    /* Re-parenting an existing directory: repoint its "..", which is one
+     * more link to the new parent. Only when the parent changes. A rename
+     * inside one directory -- renaming a folder in Finder -- leaves ".."
+     * where it was; this ran for it too, and the caller's matching decrement
+     * did not, so every such rename added a link to the parent that nothing
+     * accounted for ("Inode 2 ref count is 6, should be 5"). */
+    if (is_dir && reparent) {
         if (!ext4_inode_has_flag(child->inode, EXT4_INODE_FLAG_INDEX)) {
             struct ext4_dir_search_result res;
             r = ext4_dir_find_entry(&res, child, "..", 2);
@@ -3148,7 +3153,7 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
     touch(fs, &child, TOUCH_ATIME | TOUCH_MTIME | TOUCH_CTIME | TOUCH_CRTIME);
     child.dirty = true;
 
-    r = link_child(fs, &parent, &child, name, (uint32_t)name_len, false);
+    r = link_child(fs, &parent, &child, name, (uint32_t)name_len, false, false);
     if (r != EOK) {
         ext4_fs_free_inode(&child);
         child.dirty = false;
@@ -3314,7 +3319,7 @@ int ext4b_hardlink(ext4b_device *dev,
         return txn_finish(dev, fs, r);
     }
 
-    r = link_child(fs, &parent, &child, name, (uint32_t)name_len, false);
+    r = link_child(fs, &parent, &child, name, (uint32_t)name_len, false, false);
     if (r == EOK) {
         touch(fs, &child, TOUCH_CTIME);
         touch(fs, &parent, TOUCH_MTIME | TOUCH_CTIME);
@@ -3925,6 +3930,20 @@ int ext4b_rename(ext4b_device *dev,
         uint32_t victim_ino = ext4_dir_en_get_inode(dst_res.dentry);
         ext4_dir_destroy_result(&dp, &dst_res);
 
+        /*
+         * Both names already lead to the same inode: two hard links to one
+         * file, or a name renamed to itself. rename(2): "If oldpath and
+         * newpath are existing hard links referring to the same file, then
+         * rename() does nothing and returns a success status." This fell
+         * through to link_child, which added a SECOND entry with the
+         * destination's name and then removed the source: one name gone, the
+         * other in the directory twice ("Duplicate entry 'b' found").
+         */
+        if (victim_ino == child_ino) {
+            r = EOK;
+            goto out;
+        }
+
         if (victim_ino != child_ino) {
             struct ext4_inode_ref victim;
             r = ext4_fs_get_inode_ref(fs, victim_ino, &victim);
@@ -3976,7 +3995,8 @@ int ext4b_rename(ext4b_device *dev,
 
     /* Link under the new name, then drop the old one. Ordering matters: if the
      * link fails we must not have already destroyed the only reference. */
-    r = link_child(fs, &dp, &child, dst_name, (uint32_t)dst_len, true);
+    r = link_child(fs, &dp, &child, dst_name, (uint32_t)dst_len, true,
+                   src_parent != dst_parent);
     if (r != EOK)
         goto out;
 
