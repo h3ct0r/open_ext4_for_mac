@@ -2677,6 +2677,8 @@ bool ext4b_is_writable(ext4b_device *dev)
  * began. One volume per process, like the transaction itself. */
 static uint64_t g_txn_free_blocks;
 static uint32_t g_txn_free_inodes;
+/* fs->freed_blocks as it stood when the open transaction began. */
+static uint64_t g_txn_freed_mark;
 
 static int txn_begin(struct ext4_fs *fs)
 {
@@ -2687,6 +2689,8 @@ static int txn_begin(struct ext4_fs *fs)
             return ENOMEM;
         fs->curr_trans = trans;
         atomic_store(&g_txn_owner, (uintptr_t)pthread_self());
+        /* Nothing freed yet in this transaction; see txn_settle_frees. */
+        g_txn_freed_mark = fs->freed_blocks;
         /* What txn_abort puts back; see there. */
         g_txn_free_blocks = ext4_sb_get_free_blocks_cnt(&fs->sb);
         g_txn_free_inodes = ext4_get32(&fs->sb, free_inodes_count);
@@ -2878,6 +2882,39 @@ static int txn_finish(ext4b_device *dev, struct ext4_fs *fs, int r)
             r = dev->flush_fn(dev->ctx) == 0 ? EOK : EIO;
     }
     return r;
+}
+
+static int txn_drain(ext4b_device *dev);
+
+/*
+ * Before file data is written straight to the medium: has the open
+ * transaction freed any blocks? Then commit it first.
+ *
+ * Metadata goes through the journal and reaches its home only after its
+ * transaction commits. File data does not: ext4b_write puts it on the medium
+ * at once. And a block freed in the open transaction is free to the
+ * allocator immediately, while on the medium it still belongs to the file
+ * that had it. So within one batch -- delete a file, write another -- the new
+ * file was given the old one's blocks and its data written over them, before
+ * the delete had committed. Pull the stick there and the journal has nothing
+ * to replay: the delete never happened, the old file is back, and it holds
+ * the new file's data. e2fsck calls that clean. Measured with a cut at each
+ * of the first writes after `rm /old; put /new`: /old read "NEW_DATA".
+ *
+ * Linux keeps such blocks out of the allocator until the commit. One commit
+ * here does the same job with what this tree has: after it, the free is as
+ * durable as the write that reuses the block. Deletes still batch with each
+ * other; the commit comes only when a data write follows one.
+ */
+static int txn_settle_frees(ext4b_device *dev, struct ext4_fs *fs)
+{
+#if CONFIG_JOURNALING_ENABLE
+    if (fs->jbd_journal && fs->curr_trans &&
+        fs->freed_blocks != g_txn_freed_mark)
+        return txn_drain(dev);
+#endif
+    (void)dev;
+    return EOK;
 }
 
 /* Commit whatever is open, for the paths that must not defer: sync, unmount,
@@ -3256,7 +3293,13 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
     if (name_len == 0 || name_len > EXT4_DIRECTORY_FILENAME_LEN)
         return ENAMETOOLONG;
 
-    int r = txn_begin(fs);
+    /* A long symlink's target is written straight to a new block, like file
+     * data: the same rule as ext4b_write. */
+    int r = (symlink_target && target_len >= 60) ? txn_settle_frees(dev, fs)
+                                                 : EOK;
+    if (r != EOK)
+        return r;
+    r = txn_begin(fs);
     if (r != EOK)
         return r;
 
@@ -4436,7 +4479,10 @@ int ext4b_write(ext4b_device *dev,
     if (count == 0)
         return EOK;
 
-    int r = txn_begin(fs);
+    int r = txn_settle_frees(dev, fs);
+    if (r != EOK)
+        return r;
+    r = txn_begin(fs);
     if (r != EOK)
         return r;
 

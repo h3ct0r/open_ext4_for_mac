@@ -902,6 +902,46 @@ IMG="$TMP/held.img"
 op "mount after a crash" create /after && ok "a mount that finds it on the list reclaims it"
 expect_eq "the list is empty afterwards" "orphan head: 0" "$("$DUMP" "$IMG" orphans 2>/dev/null | head -1)"
 
+# ============================================================ freed blocks ==
+echo
+echo "a power cut between a delete and the write that reuses its blocks"
+# Delete a file and write another in one batch: the allocator hands the new
+# file the old one's blocks at once, and file data goes straight to the
+# medium -- before the delete has committed. Cut the power there and the
+# journal has no delete to replay: the old file is back, holding the new
+# file's data, and e2fsck calls it clean. Every cut, and what counts is the
+# old file's contents: whole, or gone.
+reuse_base="$TMP/reuse-base.img"
+rm -f "$reuse_base"; dd if=/dev/zero of="$reuse_base" bs=1048576 count=32 2>/dev/null
+mke2fs -q -F -t ext4 "$reuse_base" >/dev/null 2>&1
+python3 -c "
+open('$TMP/old.bin', 'wb').write(b'OLD_DATA' * 8192)
+open('$TMP/new.bin', 'wb').write(b'NEW_DATA' * 8192)"
+"$DUMP" "$reuse_base" put /old "$TMP/old.bin" >/dev/null 2>&1
+"$DUMP" "$reuse_base" put /keep "$TMP/old.bin" >/dev/null 2>&1
+for shape in "rm /old|put /new $TMP/new.bin" "truncate /keep 0|put /other $TMP/new.bin"; do
+  printf '%s\n' "${shape%%|*}" "${shape##*|}" > "$TMP/reuse.txt"
+  victim=/old; case "$shape" in truncate*) victim=/keep ;; esac
+  foreign=0; kept=0; gone=0; dirty=0
+  for cut in $(seq 1 30); do
+    cp "$reuse_base" "$TMP/reuse.img"
+    EXT4DUMP_FAIL_AFTER=$cut "$DUMP" "$TMP/reuse.img" script "$TMP/reuse.txt" >/dev/null 2>&1
+    "$DUMP" "$TMP/reuse.img" label RECOVER >/dev/null 2>&1      # a read-write mount replays
+    "$DUMP" "$TMP/reuse.img" cat "$victim" > "$TMP/reuse.out" 2>/dev/null
+    if [ ! -s "$TMP/reuse.out" ]; then gone=$((gone+1))
+    elif cmp -s "$TMP/reuse.out" "$TMP/old.bin"; then kept=$((kept+1))
+    else foreign=$((foreign+1)); fi
+    e2fsck -fn "$TMP/reuse.img" >/dev/null 2>&1 || dirty=$((dirty+1))
+  done
+  if [ "$foreign" -eq 0 ] && [ "$dirty" -eq 0 ] && [ "$kept" -gt 0 ] && [ "$gone" -gt 0 ]; then
+    ok "${shape%% *} then write, cut 30 ways: the old file is whole ($kept) or gone ($gone), never someone else's"
+  else
+    bad "${shape%% *} then write, cut 30 ways: the old file is whole or gone, never someone else's" \
+        "$foreign came back holding other data, $dirty e2fsck-dirty, $kept whole, $gone gone"
+  fi
+done
+rm -f "$TMP/reuse.img" "$TMP/reuse.out"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

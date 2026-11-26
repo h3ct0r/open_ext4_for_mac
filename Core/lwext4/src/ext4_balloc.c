@@ -154,6 +154,7 @@ ext4_balloc_verify_bitmap_csum(struct ext4_sblock *sb,
 int ext4_balloc_free_block(struct ext4_inode_ref *inode_ref, ext4_fsblk_t baddr)
 {
 	struct ext4_fs *fs = inode_ref->fs;
+	fs->freed_blocks++;
 	struct ext4_sblock *sb = &fs->sb;
 
 	uint32_t bg_id = ext4_balloc_get_bgid_of_block(sb, baddr);
@@ -264,6 +265,7 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 	uint32_t blk_cnt = count;
 	ext4_fsblk_t start_block = first;
 	struct ext4_fs *fs = inode_ref->fs;
+	fs->freed_blocks += count;
 	struct ext4_sblock *sb = &fs->sb;
 
 	/*

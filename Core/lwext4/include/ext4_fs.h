@@ -73,6 +73,14 @@ struct ext4_fs {
 	 *         and ext4_ialloc_alloc_inode refuses it. */
 	bool allocating_reserved_inodes;
 
+	/**@brief  Blocks returned to the allocator since mount, counted by
+	 *         ext4_balloc_free_block(s). The host compares two readings
+	 *         to learn whether the open transaction has freed anything:
+	 *         a block freed there is free in memory before it is free on
+	 *         the medium, and data written straight to it in that window
+	 *         lands in a file a crash would bring back. */
+	uint64_t freed_blocks;
+
 	struct jbd_fs *jbd_fs;
 	struct jbd_journal *jbd_journal;
 	struct jbd_trans *curr_trans;
