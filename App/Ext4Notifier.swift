@@ -57,6 +57,30 @@ final class Ext4Notifier {
     /// menu-bar agent, called on the main queue.
     nonisolated(unsafe) static var onClick: ((String, String) -> Void)?
 
+    /// The key a click carries for the notice below, which is about the
+    /// extension and not about any one volume's record.
+    static let extensionOffKey = "extension-off"
+
+    /// A Linux disk was plugged in while the extension is switched off.
+    /// Nothing probes it, so the extension writes no record and the watch
+    /// above has nothing to announce: macOS says "not readable", and that
+    /// was all anybody heard.
+    static func notifyExtensionOff(name: String, device: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Ext4Mac cannot mount “\(name)” yet"
+        content.body = "The ext4 extension is switched off. Click to open System Settings "
+                     + "and turn on open_ext4 (ext2/3/4), then unplug the disk and plug it in again."
+        content.userInfo = ["key": extensionOffKey, "device": device]
+        let request = UNNotificationRequest(identifier: "\(extensionOffKey)-\(device)",
+                                            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                appLog.error("extension-off notice for \(device, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        appLog.info("\(device, privacy: .public) looks like Linux and the extension is off")
+    }
+
     private let directory: URL
     private var watched: URL?
     private var fd: Int32 = -1

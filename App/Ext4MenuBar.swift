@@ -18,6 +18,7 @@ import AppKit
 import DiskArbitration
 import os
 import ServiceManagement
+import UserNotifications
 
 /// The agent runs with no window and no terminal, so this is the only way to
 /// find out what it did. Follow along with:
@@ -80,6 +81,11 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var extensionState: (registered: Bool, enabled: Bool)?
     /// A tour is running: the menu was opened by the wizard, not by a person.
     private var tourResume: (() -> Void)?
+    /// When this agent started. A disk that was already attached is not news:
+    /// only one plugged in from now on gets the extension-is-off notice.
+    private let launchedAt = Date().timeIntervalSince1970
+    /// Disks already given that notice, until they are unplugged.
+    private var toldExtensionOff: Set<String> = []
 
     static func run() -> Never {
         let app = NSApplication.shared
@@ -308,6 +314,7 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if Ext4DiskList.isExt(snapshot.disk.volumeKind) || snapshot.disk.mountPath == nil {
                 rebuildMenu()
             }
+            warnIfExtensionOff(snapshot.disk)
             return
         }
 
@@ -354,8 +361,28 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
+    /// A Linux partition just plugged in, nothing mounted it, and the switch
+    /// is off: say so, once, with the way to fix it. Asked of FSKit afresh --
+    /// the state cached for the menu may be from before the person turned
+    /// the switch on.
+    private func warnIfExtensionOff(_ disk: Ext4DiskList.Disk) {
+        guard Ext4DiskList.looksLinux(disk), disk.mountPath == nil,
+              disk.appeared >= launchedAt - 5,
+              !toldExtensionOff.contains(disk.bsdName) else { return }
+        toldExtensionOff.insert(disk.bsdName)
+        Task { @MainActor in
+            let state = await Ext4Setup.extensionState()
+            self.extensionState = state
+            self.rebuildMenu()
+            guard !state.enabled else { return }
+            let name = disk.volumeName ?? Ext4DiskList.describeHardware(disk) ?? "/dev/\(disk.bsdName)"
+            Ext4Notifier.notifyExtensionOff(name: name, device: disk.bsdName)
+        }
+    }
+
     private func diskDisappeared(_ bsdName: String) {
         allDisks.removeValue(forKey: bsdName)
+        toldExtensionOff.remove(bsdName)
         if let gone = volumes.removeValue(forKey: bsdName), let uuid = gone.uuid {
             // Ask again next time this volume turns up: a disk being unplugged
             // and plugged back in is exactly when someone expects to be asked.
@@ -537,7 +564,8 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let events = VolumeEventStore.directory(insideSandbox: false)
             .map { VolumeEventStore.all(in: $0) } ?? []
         let plain = Ext4DiskList.rows(disks: Array(allDisks.values), events: events,
-                                      excluding: Set(volumes.keys))
+                                      excluding: Set(volumes.keys),
+                                      extensionEnabled: extensionState?.enabled ?? true)
         for row in plain {
             let item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
             item.submenu = submenu(for: row)
@@ -645,6 +673,12 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             show.representedObject = path
             menu.addItem(show)
         }
+        if row.needsExtension {
+            let fix = NSMenuItem(title: "Open System Settings to Switch It On…",
+                                 action: #selector(openExtensionSettings), keyEquivalent: "")
+            fix.target = self
+            menu.addItem(fix)
+        }
         if row.event != nil {
             let what = NSMenuItem(title: "What Happened…", action: #selector(whatHappened(_:)), keyEquivalent: "")
             what.target = self
@@ -718,8 +752,15 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// and a menu that caches it is a menu that is wrong after a replug.
     private func recentIssuesMenu() -> NSMenu {
         let menu = NSMenu()
+        recentShown = []
         guard let dir = VolumeEventStore.directory(insideSandbox: false) else { return menu }
-        let recent = VolumeEventStore.recent(VolumeEventStore.recentCount, in: dir).reversed()
+        // Clear hides what came before it; the history itself stays, for
+        // `Ext4Mac events` and for the Disks section's reasons. Without a
+        // Clear, one refusal from a disk long since reformatted sat in this
+        // list until ten newer things had happened.
+        let clearedAt = UserDefaults.standard.double(forKey: Self.recentClearedKey)
+        let recent = VolumeEventStore.recent(VolumeEventStore.recentCount, in: dir)
+            .reversed().filter { $0.time > clearedAt }
         if recent.isEmpty {
             menu.addItem(withTitle: "No recent issues", action: nil, keyEquivalent: "").isEnabled = false
             return menu
@@ -741,13 +782,35 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.toolTip = event.reason
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        let clear = NSMenuItem(title: "Clear", action: #selector(clearRecent), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
         return menu
+    }
+
+    private static let recentClearedKey = "Ext4RecentIssuesClearedAt"
+
+    /// Empties the list here and the notifications in Notification Center
+    /// that say the same things.
+    @objc private func clearRecent() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.recentClearedKey)
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        rebuildMenu()
     }
 
     /// What the Recent Issues submenu was built from, so a click can find it.
     private var recentShown: [VolumeEvent] = []
 
     private func notificationClicked(key: String, device: String) {
+        if key == Ext4Notifier.extensionOffKey {
+            if extensionState?.registered == false {
+                openAssistant()
+            } else {
+                openExtensionSettings()
+            }
+            return
+        }
         if let volume = volumes[device] ?? volumes.values.first(where: { $0.uuid == key }),
            let uuid = volume.uuid, !Ext4Unlock.isUnlocked(uuid: uuid) {
             promptToUnlock(volume)

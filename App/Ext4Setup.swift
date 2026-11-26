@@ -57,6 +57,16 @@ enum Ext4Setup {
             return (false, false)
         }
     }
+
+    /// The same, for a command-line verb with no run loop to await on. Nil
+    /// when FSKit has not answered within `deadline` seconds.
+    static func extensionStateBlocking(deadline: Double = 5) -> (registered: Bool, enabled: Bool)? {
+        final class Answer: @unchecked Sendable { var state: (registered: Bool, enabled: Bool)? }
+        let answer = Answer()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { answer.state = await extensionState(); done.signal() }
+        return done.wait(timeout: .now() + deadline) == .success ? answer.state : nil
+    }
 }
 
 // MARK: - the facts, from this machine

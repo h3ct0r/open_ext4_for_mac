@@ -16,6 +16,10 @@ headings to be edited into one.
   own reason, each with Show in Finder, Eject (which names what is holding a
   busy disk) and What Happened… with a Copy button. `Ext4Mac disks` prints
   the same list.
+- **A Linux disk plugged in while the extension is switched off says so**:
+  a notification that opens System Settings, and a menu row with the same
+  way out. macOS's "not readable" dialog was all anybody got before.
+- **Clear** in Recent Issues, which also clears Ext4Mac's notifications.
 - A persistent **Hide Menu Bar Icon** preference. Hiding the icon keeps the
   background agent running; reopen the running app or use `menu-bar show` to
   restore it. `menu-bar hide` and `menu-bar status` are also available.

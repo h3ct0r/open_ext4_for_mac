@@ -132,7 +132,8 @@ mounts by itself every time, under the name of the filesystem inside.
 Every ext disk attached is listed in the Ext4Mac menu: *mounted*, *mounted
 read-only* with the reason, or *not mounted* with the reason, each with
 **Show in Finder**, **Eject** and, when there is a record, **What
-Happened…**.
+Happened…**. **Recent Issues** keeps the last ten things the extension
+reported; **Clear** empties it.
 
 <!-- screenshot: docs/images/luks-prompt.png -->
 
@@ -167,8 +168,10 @@ It prints what the extension decided about that disk and what to do:
 
 Other things that produce the same symptom:
 
-- **The extension is disabled.** `Ext4Mac status` says so. Turn it on in
-  System Settings (step 3). A fresh install, a wholesale reinstall, or an
+- **The extension is disabled.** Plugging in a Linux disk while it is off
+  brings a notification that opens the right pane, and the menu lists the
+  disk as waiting for it; `Ext4Mac status` says so too. Turn it on in
+  System Settings (step 3), then unplug the disk and plug it in again. A fresh install, a wholesale reinstall, or an
   app update by drag-and-drop can each reset this switch; it is macOS's
   switch, and no command can flip it.
 - **Paragon ExtFS (or another ext driver) is installed.** Its driver claims

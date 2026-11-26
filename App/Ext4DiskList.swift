@@ -32,6 +32,10 @@ enum Ext4DiskList {
         var readOnly: Bool
         var model: String?
         var size: Int64?
+        /// DAMediaContent: the partition type. What says "Linux" about a
+        /// disk nothing has mounted -- the only thing that does while the
+        /// extension is switched off and nothing probes it.
+        var content: String? = nil
         /// When DiskArbitration first saw it, seconds since 1970. What makes
         /// an event "about this attachment" rather than about some earlier
         /// disk that had the same name.
@@ -53,6 +57,9 @@ enum Ext4DiskList {
         /// The record behind `reason`, for "What happened…".
         var event: VolumeEvent?
         var mountPath: String?
+        /// Not mounted because the extension is switched off: the fix is in
+        /// System Settings, not on the disk.
+        var needsExtension = false
 
         var stateText: String {
             switch state {
@@ -78,15 +85,35 @@ enum Ext4DiskList {
     private static let explaining: Set<VolumeEvent.Kind> =
         [.refused, .degradedReadOnly, .replayRefused, .mountFailed]
 
+    /// The partition types the extension is offered (Extension/Info.plist,
+    /// FSMediaTypes): GPT Linux filesystem, GPT LUKS, and MBR 0x83, which
+    /// IOKit names "Linux". A whole unpartitioned disk says nothing about
+    /// itself until something probes it.
+    private static let linuxContent: Set<String> = [
+        "0fc63daf-8483-4772-8e79-3d69d8477de4",
+        "ca7d7ccb-63ed-4c53-861c-1742536059cc",
+        "linux",
+    ]
+
+    static func looksLinux(_ disk: Disk) -> Bool {
+        disk.content.map { linuxContent.contains($0.lowercased()) } ?? false
+    }
+
+    /// What the row and the notification say when the extension is off.
+    static let extensionOffReason = "the ext4 extension is switched off in System Settings"
+
     static func isExt(_ kind: String?) -> Bool {
         guard let kind = kind?.lowercased() else { return false }
         return kind == "ext2" || kind == "ext3" || kind == "ext4"
     }
 
     /// The rows, sorted by disk. `excluding` is the encrypted volumes the
-    /// menu lists in their own section.
+    /// menu lists in their own section. `extensionEnabled: false` lists a
+    /// Linux partition nothing mounted as waiting for the extension: with
+    /// the switch off nothing probes it, so there is no record to explain it.
     static func rows(disks: [Disk], events: [VolumeEvent],
-                     excluding: Set<String> = []) -> [Row] {
+                     excluding: Set<String> = [],
+                     extensionEnabled: Bool = true) -> [Row] {
         var out: [Row] = []
         for disk in disks.sorted(by: { $0.bsdName < $1.bsdName })
         where !excluding.contains(disk.bsdName) {
@@ -118,6 +145,10 @@ enum Ext4DiskList {
                 // Not mounted, and the extension said why this time round.
                 out.append(Row(bsdName: disk.bsdName, name: name, state: .notMounted,
                                reason: event.reason, event: event, mountPath: nil))
+            } else if !extensionEnabled && looksLinux(disk) {
+                out.append(Row(bsdName: disk.bsdName, name: name, state: .notMounted,
+                               reason: extensionOffReason, event: nil, mountPath: nil,
+                               needsExtension: true))
             }
         }
         return out
@@ -156,6 +187,7 @@ enum Ext4DiskList {
                     model: (description[kDADiskDescriptionDeviceModelKey as String] as? String)?
                         .trimmingCharacters(in: .whitespaces),
                     size: (description[kDADiskDescriptionMediaSizeKey as String] as? NSNumber)?.int64Value,
+                    content: description[kDADiskDescriptionMediaContentKey as String] as? String,
                     appeared: appearedRef.map { $0 + Date.timeIntervalBetween1970AndReferenceDate }
                               ?? Date().timeIntervalSince1970)
     }
@@ -219,12 +251,13 @@ enum Ext4DiskList {
     /// one ext disk, 1 when there is none.
     static func command(_ arguments: [String]) -> Int32 {
         let disks = attachedNow()
+        let enabled = Ext4Setup.extensionStateBlocking()?.enabled ?? true
         var events: [VolumeEvent] = []
         if let dir = VolumeEventStore.directory(insideSandbox: false),
            let read = Ext4Events.readWithDeadline(dir, { VolumeEventStore.all(in: dir) }) {
             events = read
         }
-        let rows = rows(disks: disks, events: events)
+        let rows = rows(disks: disks, events: events, extensionEnabled: enabled)
         if rows.isEmpty {
             print("no ext2/ext3/ext4 disks attached")
             return 1

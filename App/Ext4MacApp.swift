@@ -445,6 +445,18 @@ struct Ext4MacApp {
                   by["disk5"] == nil)
             check("another filesystem's volume, a blank disk and an encrypted one are not listed here",
                   by["disk6"] == nil && by["disk7"] == nil && by["disk8"] == nil)
+
+            // With the extension off nothing probes a disk, so nothing writes
+            // a record: the partition type is all there is to go on.
+            var linux = disk("disk9s1", kind: nil); linux.content = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+            var mbr = disk("disk10s1", kind: nil); mbr.content = "Linux"
+            var apple = disk("disk11s1", kind: nil); apple.content = "Apple_HFS"
+            let off = Ext4DiskList.rows(disks: [linux, mbr, apple], events: [], extensionEnabled: false)
+            check("with the extension off, a Linux partition is listed as waiting for it",
+                  off.map(\.bsdName) == ["disk10s1", "disk9s1"]
+                  && off.allSatisfy { $0.needsExtension && $0.reason == Ext4DiskList.extensionOffReason })
+            check("with it on, the same partition with no record is not listed",
+                  Ext4DiskList.rows(disks: [linux, mbr, apple], events: []).isEmpty)
         }
 
         // A passphrase lives in one of these for as long as argon2id takes to
