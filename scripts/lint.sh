@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# shellcheck over every tracked shell script, actionlint over the workflows.
+# Lint: every tracked shell script through ShellCheck, the workflows through
+# actionlint.
 #
 # Pinned versions, run through Docker, so a developer Mac and the CI runner
 # disagree about nothing: Ubuntu's packaged shellcheck is a release behind,

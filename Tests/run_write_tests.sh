@@ -957,7 +957,12 @@ rm -f "$budget_img"; dd if=/dev/zero of="$budget_img" bs=1048576 count=64 2>/dev
 full=$("$DUMP" "$budget_img" check 2>/dev/null)
 expect_eq "an unbounded walk sees every file" "2400" "$(awk '/^files:/{print $2}' <<<"$full")"
 grep -q '^partial:' <<<"$full" && bad "and is not called partial" || ok "and is not called partial"
-short=$("$DUMP" "$budget_img" check 1 2>/dev/null); rc=$?
+# On a medium that answers in 50 us a command, as a stick does at best. On a
+# disk image in the page cache the whole walk now takes about a millisecond
+# -- checksums stopped costing what they did (lwext4 0097) -- and a 1 ms
+# budget sometimes finished it: a cell that measured the machine, not the
+# budget.
+short=$(EXT4DUMP_IO_LATENCY_US=50 "$DUMP" "$budget_img" check 1 2>/dev/null); rc=$?
 if grep -q '^partial:' <<<"$short" && [ "$(awk '/^files:/{print $2}' <<<"$short")" -lt 2400 ]; then
   ok "a walk given one millisecond stops and says so ($(awk '/^files:/{print $2}' <<<"$short") of 2400 files)"
 else
