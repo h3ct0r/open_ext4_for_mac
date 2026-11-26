@@ -855,19 +855,41 @@ fuzz-cov-gate:
 # There is nothing to reproduce and nothing to minimize. Report it, say what
 # to do about it, and do not call it a finding -- a red build nobody can act
 # on teaches people to ignore red builds.
+#
+# A slow-unit- artifact is not a finding either. libFuzzer writes one for any
+# input slower than its 10-second report line (-report_slow_units), which is
+# below the per-input deadline this campaign actually sets -- 20 s read-only,
+# 40 s read-write, and 60/120 in CI: -timeout is where slow becomes a
+# timeout- artifact and a red run. Counting the report as a failure made the
+# nightly red on nights it had found nothing (11-18 and 11-25 carried a slow
+# unit and no crash), on a shared three-core runner where the same input
+# takes 8 s on a developer's Mac. They are kept, listed and uploaded: a
+# 184 KB image that costs ten seconds is worth a look, and was -- that family
+# turned out to be the block count the probe now refuses. The .repro files
+# are fuzz-triage-oom's own logs, which were being counted as inputs.
 fuzz-check:
-	@n=0; empty=0; \
+	@n=0; empty=0; slow=0; \
 	for f in $(FUZZ_DIR)/crashes/*; do \
 	  [ -e "$$f" ] || continue; \
+	  case "$${f##*/}" in \
+	    slow-unit-*) slow=$$((slow+1)); continue ;; \
+	    *.repro)     continue ;; \
+	  esac; \
 	  if [ -s "$$f" ]; then n=$$((n+1)); else empty=$$((empty+1)); fi; \
 	done; \
 	if [ "$$empty" -gt 0 ]; then \
 	  echo "note: $$empty empty artifact(s) -- libFuzzer ran out of room for"; \
 	  echo "      the corpus, not for an input. Run 'make fuzz-merge'."; \
 	fi; \
+	if [ "$$slow" -gt 0 ]; then \
+	  echo "note: $$slow slow unit(s) -- over libFuzzer's 10 s report line, under"; \
+	  echo "      the -timeout that makes a finding. Kept in $(FUZZ_DIR)/crashes/;"; \
+	  echo "      time one alone with 'make fuzz-repro FILE=...'."; \
+	  [ -z "$$GITHUB_ACTIONS" ] || echo "::warning title=fuzz::$$slow slow unit(s), not counted as findings"; \
+	fi; \
 	if [ "$$n" -gt 0 ]; then \
 	  echo "the fuzzer produced $$n artifact(s) with an input:"; \
-	  ls -l $(FUZZ_DIR)/crashes | grep -v '^total' | awk '$$5 > 0'; \
+	  ls -l $(FUZZ_DIR)/crashes | grep -v '^total' | awk '$$5 > 0 && $$NF !~ /^slow-unit-|\.repro$$/'; \
 	  echo ""; \
 	  echo "  make fuzz-repro FILE=$(FUZZ_DIR)/crashes/<name>"; \
 	  echo "  then Tests/fuzz/README.md, 'The triage loop'."; \
@@ -897,6 +919,7 @@ fuzz-merge: fuzz-build $(FUZZ_DIR)/seeds/.stamp  ## distil both corpora to their
 	  rm -rf $(FUZZ_DIR)/merged && mkdir -p $(FUZZ_DIR)/merged; \
 	  before=$$(du -sm $(FUZZ_DIR)/corpus/$$mode | cut -f1); \
 	  EXT4_FUZZ_MODE=$$mode $(FUZZ_BIN) -merge=1 -max_len=$(FUZZ_MERGE_MAX_LEN) \
+	    -artifact_prefix=$(CURDIR)/$(FUZZ_DIR)/crashes/ \
 	    -rss_limit_mb=$(FUZZ_MERGE_RSS_MB) $(FUZZ_DIR)/merged $(FUZZ_DIR)/corpus/$$mode $(FUZZ_DIR)/seeds \
 	    > $(FUZZ_DIR)/logs/merge-$$mode.txt 2>&1 || { echo "merge ($$mode) failed; see $(FUZZ_DIR)/logs/merge-$$mode.txt"; exit 1; }; \
 	  rm -rf $(FUZZ_DIR)/corpus/$$mode && mv $(FUZZ_DIR)/merged $(FUZZ_DIR)/corpus/$$mode; \
@@ -979,7 +1002,7 @@ extension: $(APPEX)/Contents/Info.plist
 # The target is the appex's Info.plist, written last and moved into place in
 # one step -- not the appex directory, which exists from the mkdir on and so
 # made an interrupted build look finished (see .DELETE_ON_ERROR above).
-$(APPEX)/Contents/Info.plist: $(SWIFT_SRCS) $(CORE_LIB) Extension/Info.plist $(BUILD)/.build-id $(BUILD)/.swiftflags-$(CONFIG)
+$(APPEX)/Contents/Info.plist: $(SWIFT_SRCS) $(CORE_LIB) Extension/Info.plist VERSION $(BUILD)/.build-id $(BUILD)/.swiftflags-$(CONFIG)
 	@if [ "$(CONFIG)" != "release" ] && [ -z "$(ALLOW_DEBUG_APPEX)" ]; then \
 	  echo "refusing to build the appex against a $(CONFIG) core."; \
 	  echo "the shipping extension must be a release build -- a debug core"; \
@@ -1069,7 +1092,7 @@ $(BUILD)/.build-id: FORCE
 
 FORCE:
 
-$(BUILD)/$(APP_NAME).app/Contents/Info.plist: App/Info.plist $(BUILD)/.build-id
+$(BUILD)/$(APP_NAME).app/Contents/Info.plist: App/Info.plist VERSION $(BUILD)/.build-id
 	@mkdir -p $(dir $@)
 	@cp $< $@.tmp
 	@plutil -replace Ext4BuildID -string "$(BUILD_ID)" $@.tmp

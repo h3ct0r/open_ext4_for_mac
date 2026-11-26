@@ -19,9 +19,11 @@ name: nightly
 
 on:
   schedule:
-    # 03:00 UTC. Late enough that the day's pushes have settled, early enough
-    # that the results are there before anyone looks.
-    - cron: '0 3 * * *'
+    # Nominally 03:17 UTC; GitHub starts scheduled runs when it has room, and
+    # these have been starting between 07:30 and 13:10. Off the top of the
+    # hour, where the queue is longest. Note that GitHub disables a schedule
+    # after sixty days without a push to the repository.
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       fuzz_time:
@@ -37,6 +39,16 @@ concurrency:
 permissions:
   contents: read
 
+# A hosted macos-26 runner has 3 vCPUs and 7 GB for everything. Three jobs at
+# 4 GB each and an 8 GB merge is how four runners were lost -- and these were
+# set on the long-fuzz job alone, so the soak, which fuzzes for ten minutes a
+# round on the same runner, was still running the developer-Mac defaults.
+env:
+  FUZZ_JOBS: 2
+  FUZZ_RSS_MB: 2560
+  FUZZ_MERGE_RSS_MB: 4096
+  FUZZ_CORPUS_BUDGET_MB: 1024
+
 jobs:
   # An hour each way, against a corpus that has been growing since the last
   # nightly. This is the run that finds things; ci.yml's five minutes is the
@@ -50,14 +62,8 @@ jobs:
     permissions:
       contents: read
       actions: write    # prune superseded corpus caches
-    # A hosted macos-26 runner has 3 vCPUs and 7 GB for everything. Three
-    # jobs at 4 GB each and an 8 GB merge is how four runners were lost.
     env:
       FUZZ_TIME: ${{ inputs.fuzz_time || '3600' }}
-      FUZZ_JOBS: 2
-      FUZZ_RSS_MB: 2560
-      FUZZ_MERGE_RSS_MB: 4096
-      FUZZ_CORPUS_BUDGET_MB: 1024
     steps:
       - uses: actions/checkout@v7
 
@@ -95,21 +101,27 @@ jobs:
         run: bash scripts/fuzz_coverage.sh
 
       - name: any artifact with an input is a failure
-        if: always()
+        if: always() && steps.campaign.outcome != 'skipped'
         run: make fuzz-check
 
       # Only a corpus that merged and fits its budget is kept, and keeping it
       # retires every other corpus cache: one entry, not one per night.
+      #
+      # From master only. A cache saved by a run on another branch is scoped
+      # to that branch -- master cannot restore it -- and the prune below then
+      # deletes every other entry, master's included: one dispatched run from
+      # a branch, to try a change to this very file, would have cost the
+      # corpus.
       - name: save the corpus
         id: save
-        if: always() && steps.campaign.outcome == 'success'
+        if: always() && steps.campaign.outcome == 'success' && github.ref == 'refs/heads/master'
         uses: actions/cache/save@v6
         with:
           path: .fuzz/corpus
           key: fuzz-corpus-v2-${{ github.run_id }}
 
       - name: prune superseded corpora
-        if: always() && steps.save.outcome == 'success'
+        if: always() && steps.save.outcome == 'success' && github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -125,7 +137,9 @@ jobs:
             .fuzz/logs/**
             .fuzz/cov/print-*.txt
           if-no-files-found: ignore
-          retention-days: 30
+          # Ninety, not thirty: a crash input is the only copy of a finding,
+          # and three from October expired before anybody had opened them.
+          retention-days: 90
 
   # The offline set, three times, with ten minutes of fuzzing between rounds.
   # A suite that has passed once tells you it can pass; a suite that has
@@ -138,6 +152,11 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The whole history: the docs stage checks the lwext4 ledger against
+          # it and exits 77 on a shallow clone, which the stage runner counted
+          # as a pass -- so the soak never ran that check at all.
+          fetch-depth: 0
 
       - uses: ./.github/actions/setup-macos
 

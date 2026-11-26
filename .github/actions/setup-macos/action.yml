@@ -30,7 +30,16 @@ runs:
     - name: select Xcode ${{ inputs.xcode }}
       shell: bash
       run: |
-        sudo xcode-select -s "/Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer"
+        dev="/Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer"
+        # The day the runner image drops this Xcode, say which ones it has:
+        # xcode-select's own "invalid developer directory" names only the one
+        # that is missing.
+        if [ ! -d "$dev" ]; then
+          echo "::error::Xcode ${{ inputs.xcode }} is not on this runner image. Installed:"
+          ls -d /Applications/Xcode*.app
+          exit 1
+        fi
+        sudo xcode-select -s "$dev"
         echo "SDK: $(xcrun --show-sdk-version) at $(xcrun --show-sdk-path)"
         # No `| head -1`: a composite step runs under pipefail, head exits
         # after one line, xcodebuild dies of SIGPIPE writing the second, and

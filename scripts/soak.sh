@@ -200,7 +200,7 @@ fuzz_interlude() {
 
     mkdir -p "$ROOT/.fuzz/crashes" "$ROOT/.fuzz/logs"
     local before after new
-    before=$(find "$ROOT/.fuzz/crashes" -type f -size +0 2>/dev/null | wc -l | tr -d " ")
+    before=$(find "$ROOT/.fuzz/crashes" -type f -size +0 ! -name 'slow-unit-*' ! -name '*.repro' 2>/dev/null | wc -l | tr -d " ")
 
     # A corpus is a memory budget: libFuzzer holds every accepted unit in
     # memory, and four jobs each loading gigabytes end the pass in "oom-"
@@ -251,11 +251,11 @@ fuzz_interlude() {
         make -C "$ROOT" fuzz-triage-oom > "$ROOT/.fuzz/logs/round-$round-triage.txt" 2>&1 || true
         sed 's/^/      /' "$ROOT/.fuzz/logs/round-$round-triage.txt"
     fi
-    after=$(find "$ROOT/.fuzz/crashes" -type f -size +0 2>/dev/null | wc -l | tr -d " ")
+    after=$(find "$ROOT/.fuzz/crashes" -type f -size +0 ! -name 'slow-unit-*' ! -name '*.repro' 2>/dev/null | wc -l | tr -d " ")
     if [ "$after" -gt "$before" ]; then
         echo ""
         echo "      THE FUZZER FOUND SOMETHING in round $round:"
-        find "$ROOT/.fuzz/crashes" -type f -size +0 -exec ls -1t {} + 2>/dev/null \
+        find "$ROOT/.fuzz/crashes" -type f -size +0 ! -name 'slow-unit-*' ! -name '*.repro' -exec ls -1t {} + 2>/dev/null \
             | head -$(( after - before )) | sed "s|^.*/|        .fuzz/crashes/|"
         echo ""
         echo "      make fuzz-repro FILE=.fuzz/crashes/<name>"

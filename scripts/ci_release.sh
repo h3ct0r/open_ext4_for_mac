@@ -114,6 +114,13 @@ for pp in Extension/Ext4FS.provisionprofile App/Ext4Mac.provisionprofile; do
 done
 
 # ------------------------------------------------------------------- build --
+# build/ first: tee opens its file before make has made the directory, and on
+# a fresh runner there is none. `make patch` used to create it on the line
+# above; when the patch machinery was retired (f0db78d) this line began to
+# fail -- after a full build, sign and DMG, with one "tee: No such file or
+# directory" at the top of the log -- and the workflow has not run since to
+# say so.
+mkdir -p build
 make app sign check-signing dmg SIGN_ID="$identity" SIGN_KEYCHAIN="$KEYCHAIN" 2>&1 | tee build/release-sign.log
 [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 # The app must have been signed WITH the shared keychain group. sign.sh says
@@ -126,7 +133,10 @@ if ! grep -q "  with the shared keychain group (app profile found)" build/releas
   exit 1
 fi
 bash scripts/check_release.sh
-DMG="$(ls build/Ext4Mac-*.dmg | head -1)"
+# This version's, by name: "the first match" is whichever sorts first when an
+# older DMG is still in build/.
+DMG="build/Ext4Mac-$(tr -d '[:space:]' < VERSION).dmg"
+[ -f "$DMG" ] || { echo "release: $DMG was not built"; exit 1; }
 echo "release: built $DMG"
 
 if [ -n "$DRY_RUN" ]; then

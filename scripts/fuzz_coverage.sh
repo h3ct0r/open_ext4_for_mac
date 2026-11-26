@@ -145,7 +145,10 @@ run_coverage() {  # run_coverage <mode> <logfile>
       "$BIN" -runs=0 -max_len=8388608 -rss_limit_mb=4096 \
              -print_coverage=1 -detect_leaks=0 \
              -artifact_prefix="$OUT/replay-" "${inputs[@]}" > "$log" 2>&1
-    unit=$(sed -nE 's/.*Test unit written to (.*)$/\1/p' "$log" | tail -1)
+    # A crasher, not a slow unit: libFuzzer reports any input over ten
+    # seconds the same way, and taking that for a crash would move a healthy
+    # unit out of the corpus and replay it all again, up to five times.
+    unit=$(sed -nE 's/.*Test unit written to (.*replay-(crash|timeout|oom|leak)-[0-9a-f]+)$/\1/p' "$log" | tail -1)
     [ -n "$unit" ] || return 0
     sha=$(basename "$unit"); sha="${sha##*-}"
     rm -f "$unit"
