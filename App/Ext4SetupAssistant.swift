@@ -82,6 +82,9 @@ final class SetupAssistantModel: ObservableObject {
 
     private var skipped: Set<SetupCheckID> = []
     private var watchTask: Task<Void, Never>? = nil
+    /// The first refresh decides where the window opens; later ones do not
+    /// move a person who is reading a step.
+    private var positioned = false
 
     /// Set by the menu-bar agent, which owns the status item the tour points
     /// at. Nil when the wizard is running without an agent (it cannot be,
@@ -105,6 +108,28 @@ final class SetupAssistantModel: ObservableObject {
     func refresh() async {
         env = await Ext4Setup.probe(interactive: true)
         checks = SetupChecklist.evaluate(env, skipped: skipped)
+        if !positioned {
+            positioned = true
+            // Someone who has walked this before -- the usual case being an
+            // update that lost the approval -- opens on the step that needs
+            // them, not on a welcome they have read. A first run starts at
+            // the beginning.
+            if everFinished, step == .welcome, let first = firstUnfinishedStep {
+                step = first
+            }
+        }
+    }
+
+    /// The first step whose check is missing (not skipped, not a warning).
+    var firstUnfinishedStep: SetupStep? {
+        SetupStep.allCases.first { step in
+            step.check.map { state(of: $0) == .missing } ?? false
+        }
+    }
+
+    /// Reached the last step on any version.
+    var everFinished: Bool {
+        UserDefaults.standard.string(forKey: Ext4Setup.Prefs.completedVersion) != nil
     }
 
     // MARK: navigation
@@ -153,9 +178,11 @@ final class SetupAssistantModel: ObservableObject {
     /// screen the person has just read would be the wizard arguing with them.
     func closeDecision() -> SetupCloseDecision {
         if step == .done { return .close }
+        // Someone sent straight to the step that needed them has seen the
+        // rest before; "steps you have not seen yet" would be untrue.
         return SetupChecklist.closeDecision(checks,
                                             sampleMounted: sample != nil,
-                                            walkFinished: walkFinished)
+                                            walkFinished: walkFinished || everFinished)
     }
 
     /// Has this person been through the assistant to the end on this version?
@@ -254,8 +281,8 @@ final class SetupAssistantModel: ObservableObject {
         if state(of: .notifications) == .missing {
             failure = """
                 Notifications are off for Ext4Mac. Turn them on in System Settings → \
-                Notifications → Ext4Mac; without them, a locked encrypted volume is \
-                reported only by `Ext4Mac status`.
+                Notifications → Ext4Mac; without them, a locked or refused disk shows \
+                up only under Recent Issues in the Ext4Mac menu.
                 """
         }
     }
@@ -458,6 +485,27 @@ final class SetupAssistantWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func quitChosen() {
+        guard let window, window.isVisible else { NSApp.terminate(nil); return }
+        let alert = NSAlert()
+        alert.messageText = "Quit Ext4Mac?"
+        alert.informativeText = """
+            Ext4Mac stops watching for disks until it is opened again: an encrypted \
+            disk is not offered for unlocking, and a disk that does not mount does \
+            not say why. Disks that are already mounted stay mounted.
+
+            To put this window away and keep Ext4Mac in the menu bar, close it instead.
+            """
+        alert.addButton(withTitle: "Close Window")
+        alert.addButton(withTitle: "Quit Ext4Mac")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:  window.performClose(nil)
+        case .alertSecondButtonReturn: NSApp.terminate(nil)
+        default: break
+        }
+    }
+
     /// The smallest menu bar that is not a lie: an app menu that can quit, and
     /// a window menu that can close and minimise. An app with a Dock tile and
     /// no menu bar looks broken, and its keyboard shortcuts do nothing.
@@ -473,8 +521,12 @@ final class SetupAssistantWindowController: NSObject, NSWindowDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Ext4Mac", action: #selector(NSApplication.hide(_:)),
                         keyEquivalent: "h")
-        appMenu.addItem(withTitle: "Quit Ext4Mac", action: #selector(NSApplication.terminate(_:)),
-                        keyEquivalent: "q")
+        // ⌘Q here is a person finishing with a window, and it quit the whole
+        // agent: no unlock prompts, no notices, no menu, until the next login.
+        // It asks which of the two they meant.
+        let quit = appMenu.addItem(withTitle: "Quit Ext4Mac", action: #selector(quitChosen),
+                                   keyEquivalent: "q")
+        quit.target = self
         appItem.submenu = appMenu
         main.addItem(appItem)
 
@@ -544,6 +596,8 @@ struct SetupAssistantView: View {
                         .fontWeight(step == model.step ? .semibold : .regular)
                         .foregroundStyle(step == model.step ? .primary : .secondary)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(Self.spoken(model.state(of: step.check!)))
             }
             Spacer()
             if model.state(of: .otherDriver) == .warn {
@@ -555,15 +609,31 @@ struct SetupAssistantView: View {
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
+    /// A shape per state as well as a colour: four dots that differ only in
+    /// colour told a colour-blind reader, and VoiceOver, nothing.
     private func dot(for state: SetupCheckState) -> some View {
         let colour: Color
+        let symbol: String
         switch state {
-        case .ok: colour = .green
-        case .missing: colour = Color(nsColor: .tertiaryLabelColor)
-        case .skipped: colour = Color(nsColor: .quaternaryLabelColor)
-        case .warn: colour = .orange
+        case .ok:      colour = .green; symbol = "checkmark.circle.fill"
+        case .missing: colour = Color(nsColor: .tertiaryLabelColor); symbol = "circle"
+        case .skipped: colour = Color(nsColor: .tertiaryLabelColor); symbol = "minus.circle"
+        case .warn:    colour = .orange; symbol = "exclamationmark.triangle.fill"
         }
-        return Circle().fill(colour).frame(width: 9, height: 9)
+        return Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(colour)
+            .frame(width: 14)
+            .accessibilityHidden(true)
+    }
+
+    private static func spoken(_ state: SetupCheckState) -> String {
+        switch state {
+        case .ok:      return "done"
+        case .missing: return "not done"
+        case .skipped: return "skipped"
+        case .warn:    return "needs attention"
+        }
     }
 
     private func banner(_ text: String, colour: Color, symbol: String) -> some View {
@@ -591,8 +661,16 @@ struct SetupAssistantView: View {
                 """)
             if model.state(of: .install) != .ok {
                 banner(model.detail(of: .install), colour: .orange, symbol: "exclamationmark.triangle.fill")
-                Button("Reveal Ext4Mac in the Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                if SetupPaths.isTranslocated(model.env.bundlePath) {
+                    // Revealing the running copy would open a hidden
+                    // read-only folder; the download is where it always was.
+                    Button("Open the Applications Folder") {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+                    }
+                } else {
+                    Button("Reveal Ext4Mac in the Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    }
                 }
             }
 
@@ -608,8 +686,15 @@ struct SetupAssistantView: View {
                     In the pane that opens, find **File System Extensions** and turn on **open_ext4 (ext2/3/4)**.
                     """)
                 HStack {
-                    Button("Open System Settings") { model.openSettings() }
-                        .buttonStyle(.borderedProminent)
+                    // Not registered means an empty list in System Settings:
+                    // opening it fixes nothing, reopening the app does. The
+                    // button that can help is the prominent one.
+                    if model.env.registered {
+                        Button("Open System Settings") { model.openSettings() }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Open System Settings") { model.openSettings() }
+                    }
                     if model.env.registered == false {
                         // Only when there is a copy to reopen, and as a NEW
                         // instance: asking LaunchServices to open the bundle
@@ -625,6 +710,7 @@ struct SetupAssistantView: View {
                                     DispatchQueue.main.async { NSApp.terminate(nil) }
                                 }
                             }
+                            .buttonStyle(.borderedProminent)
                         }
                     }
                 }
@@ -654,8 +740,9 @@ struct SetupAssistantView: View {
         case .notifications:
             Text("""
                 When a volume cannot be mounted, Ext4Mac writes down why and says so. \
-                Without notifications, a locked encrypted volume is reported only by \
-                `Ext4Mac status` in a terminal.
+                Without notifications, a locked or refused disk shows up only under \
+                Recent Issues in the Ext4Mac menu, where nobody looks until something \
+                is already wrong.
                 """)
             if model.state(of: .notifications) == .ok {
                 Text("Notifications are allowed.").foregroundStyle(.secondary)

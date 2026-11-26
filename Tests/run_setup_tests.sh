@@ -93,6 +93,20 @@ else
   bad "an app run from Downloads is told to move to /Applications" "rc=$CHECK_RC: $(grep -i install "$WORK/check.txt" | head -1)"
 fi
 
+check $GREEN bundle=/private/var/folders/xy/T/AppTranslocation/0A1B2C3D/d/Ext4Mac.app; CHECK_RC=$?
+if [ "$CHECK_RC" = 1 ] && line missing install && grep -q "where it was downloaded" "$WORK/check.txt" \
+   && ! grep -q "AppTranslocation" "$WORK/check.txt"; then
+  ok "a translocated app is told where it was downloaded, not the hidden copy's path"
+else
+  bad "a translocated app is told where it was downloaded, not the hidden copy's path" "rc=$CHECK_RC: $(grep -i install "$WORK/check.txt" | head -1)"
+fi
+check $GREEN bundle=/Volumes/Ext4Mac/Ext4Mac.app; CHECK_RC=$?
+if [ "$CHECK_RC" = 1 ] && line missing install && grep -q "disk image" "$WORK/check.txt"; then
+  ok "an app run from the disk image is told to drag it to Applications"
+else
+  bad "an app run from the disk image is told to drag it to Applications" "rc=$CHECK_RC: $(grep -i install "$WORK/check.txt" | head -1)"
+fi
+
 # Three states, not two. A bundle that is installed but older than the app is
 # the case that cost a user an afternoon: Disk Utility was there, it looked
 # installed, and it could not erase a physical disk because the copy in

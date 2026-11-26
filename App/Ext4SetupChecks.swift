@@ -99,6 +99,17 @@ enum SetupChecklist {
         // moved.
         if env.bundlePath == "/Applications/\(SetupPaths.appName)" {
             add(.install, .ok, "Ext4Mac is in /Applications")
+        } else if SetupPaths.isTranslocated(env.bundlePath) {
+            // macOS runs a downloaded app that was opened where it lay from a
+            // hidden, read-only copy: naming that /private/var path told the
+            // person nothing they could act on.
+            add(.install, .missing,
+                "Ext4Mac is running from where it was downloaded — drag it into the Applications folder, then open it from there",
+                action: "Open Applications")
+        } else if env.bundlePath.hasPrefix("/Volumes/") {
+            add(.install, .missing,
+                "Ext4Mac is running straight from the disk image — drag it into the Applications folder, then open it from there",
+                action: "Reveal in Finder")
         } else {
             add(.install, .missing,
                 "Ext4Mac is running from \(env.bundlePath.isEmpty ? "an unknown place" : env.bundlePath) — move it to /Applications and open it again",
@@ -212,6 +223,12 @@ enum SetupChecklist {
 
 enum SetupPaths {
     static let appName = "Ext4Mac.app"
+
+    /// App Translocation: a quarantined app opened from its download
+    /// location runs from a randomised read-only mount under /private/var.
+    static func isTranslocated(_ path: String) -> Bool {
+        path.contains("/AppTranslocation/")
+    }
     static let diskUtilityBundle = "/Library/Filesystems/ext4.fs"
     /// Other ext drivers, by the bundle each one installs. Paragon's is the
     /// one seen in the wild; the rest are here so the message names them

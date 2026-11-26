@@ -121,6 +121,13 @@ headings to be edited into one.
 
 ### Changed
 
+- The Setup Assistant opens on the step that needs attention for anyone
+  who has finished it before -- an update that lost the approval opens on
+  the approval step. ⌘Q in it asks whether to close the window or quit
+  Ext4Mac, which stops it watching for disks. A copy run from the disk
+  image or from where it was downloaded is told to move to Applications
+  instead of being shown a hidden system path. The checklist marks each
+  step with a symbol and a spoken state, not by colour alone.
 - `Ext4Mac <command> --help` describes that command; `Ext4Mac status` exits
   0 only when the extension is enabled; a wrong command line exits 2 for
   every command. `Ext4Mac setup` run from Terminal opens the assistant in
