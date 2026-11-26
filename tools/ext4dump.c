@@ -1050,7 +1050,7 @@ static bool is_write_cmd(const char *c)
     static const char *w[] = { "prealloc", "trim",
                                "mkdir", "create", "write", "append", "put", "interleave", "rm",
                                "mv", "ln", "symlink", "truncate", "chmod",
-                               "chown", "setxattr", "rmxattr", "script",
+                               "chown", "utimes", "setxattr", "rmxattr", "script",
                                "format", "label", "rm-open", "rm-cycle",
                                "release", NULL };
     for (int i = 0; w[i]; i++)
@@ -1460,6 +1460,28 @@ static int run_write_command(ext4b_device *dev, int argc, char **argv)
         a.mode = (uint32_t)strtol(argv[4], NULL, 8);
         r = ext4b_setattr(dev, ino, EXT4B_SET_MODE, &a);
         if (r != 0) { fprintf(stderr, "chmod: %s\n", ext4b_strerror(r)); rc = 1; }
+
+    } else if (strcmp(cmd, "chown") == 0) {
+        if (argc < 6) { fprintf(stderr, "chown needs <path> <uid> <gid>\n"); rc = 2; return rc; }
+        uint32_t ino = resolve(dev, argv[3], NULL);
+        if (!ino) { rc = 1; return rc; }
+        ext4b_attrs a; memset(&a, 0, sizeof(a));
+        a.uid = (uint32_t)strtoul(argv[4], NULL, 10);
+        a.gid = (uint32_t)strtoul(argv[5], NULL, 10);
+        r = ext4b_setattr(dev, ino, EXT4B_SET_UID | EXT4B_SET_GID, &a);
+        if (r != 0) { fprintf(stderr, "chown: %s\n", ext4b_strerror(r)); rc = 1; }
+
+    } else if (strcmp(cmd, "utimes") == 0) {
+        /* Seconds and nanoseconds, signed: `utimes /f -86400 0` is the day
+         * before the epoch. Sets access, modification and creation alike. */
+        if (argc < 6) { fprintf(stderr, "utimes needs <path> <seconds> <nanoseconds>\n"); rc = 2; return rc; }
+        uint32_t ino = resolve(dev, argv[3], NULL);
+        if (!ino) { rc = 1; return rc; }
+        ext4b_attrs a; memset(&a, 0, sizeof(a));
+        a.atime = a.mtime = a.crtime = (int64_t)strtoll(argv[4], NULL, 10);
+        a.atime_ns = a.mtime_ns = a.crtime_ns = (uint32_t)strtoul(argv[5], NULL, 10);
+        r = ext4b_setattr(dev, ino, EXT4B_SET_ATIME | EXT4B_SET_MTIME | EXT4B_SET_CRTIME, &a);
+        if (r != 0) { fprintf(stderr, "utimes: %s\n", ext4b_strerror(r)); rc = 1; }
 
     } else if (strcmp(cmd, "setxattr") == 0) {
         if (argc < 6) { fprintf(stderr, "setxattr needs <path> <name> <value>\n"); rc = 2; return rc; }
@@ -1971,6 +1993,7 @@ int main(int argc, char **argv)
         printf("type:       %s\n", type_name(a.type));
         printf("mode:       %04o\n", a.mode);
         printf("uid/gid:    %u/%u\n", a.uid, a.gid);
+        printf("atime:      %lld.%09u\n", (long long)a.atime, a.atime_ns);
         printf("links:      %u\n", a.link_count);
         printf("size:       %" PRIu64 "\n", a.size);
         printf("alloc:      %" PRIu64 "\n", a.alloc_size);

@@ -756,6 +756,41 @@ if mke2fs -q -F -t ext4 -b 1024 -O ^has_journal "$keep_img" >/dev/null 2>&1; the
   expect_eq "and the value it could not replace is still there" "small" "$("$DUMP" "$IMG" getxattr /f user.a 2>/dev/null | tail -1)"
 fi
 
+# ============================================================== full width ==
+echo
+echo "owners and times at their full width"
+# ext4's inode grew: sixteen more bits of uid and gid, and for each time
+# thirty bits of nanoseconds and two more of seconds. The driver read and
+# wrote the 1993 half. uid 100000 read back as 34464, and a chown wrote the
+# low half and kept the old high one; a time was 32 unsigned bits of seconds,
+# so 1969 read as 2106, and nothing wrote the nanoseconds at all.
+new_image ext4_4k
+debugfs -w -R "sif /docs/hello.txt uid 100000" "$IMG" >/dev/null 2>&1
+debugfs -w -R "sif /docs/hello.txt gid 200000" "$IMG" >/dev/null 2>&1
+expect_eq "an owner above 65535 reads back whole" "100000/200000" \
+          "$("$DUMP" "$IMG" stat /docs/hello.txt 2>/dev/null | awk '/^uid\/gid:/{print $2}')"
+op "chown high"         chown /docs/hello.txt 70000 80000 && ok "chown to an owner above 65535"
+expect_eq "debugfs sees the owner it was given" "70000 80000" \
+          "$(debugfs -R "stat /docs/hello.txt" "$IMG" 2>/dev/null | sed -n 's/.*User: *\([0-9]*\) *Group: *\([0-9]*\).*/\1 \2/p')"
+op "chown low again"    chown /docs/hello.txt 501 20 && ok "and back below it"
+expect_eq "the high half does not linger" "501 20" \
+          "$(debugfs -R "stat /docs/hello.txt" "$IMG" 2>/dev/null | sed -n 's/.*User: *\([0-9]*\) *Group: *\([0-9]*\).*/\1 \2/p')"
+op "utimes ns"          utimes /docs/hello.txt 1700000000 123456789 && ok "a time with nanoseconds"
+expect_eq "the nanoseconds are kept" "1700000000.123456789" \
+          "$("$DUMP" "$IMG" stat /docs/hello.txt 2>/dev/null | awk '/^mtime:/{print $2}')"
+expect_eq "and are on the medium, as ext4 packs them" "0x6553f100:1d6f3454" \
+          "$(debugfs -R "stat /docs/hello.txt" "$IMG" 2>/dev/null | sed -n 's/^ *mtime: \(0x[0-9a-f]*:[0-9a-f]*\).*/\1/p')"
+expect_eq "a creation time can be set" "1700000000.123456789" \
+          "$("$DUMP" "$IMG" stat /docs/hello.txt 2>/dev/null | awk '/^crtime:/{print $2}')"
+op "utimes 1969"        utimes /docs/hello.txt -86400 0 && ok "a time before 1970"
+expect_eq "reads back before 1970, not in 2106" "-86400.000000000" \
+          "$("$DUMP" "$IMG" stat /docs/hello.txt 2>/dev/null | awk '/^mtime:/{print $2}')"
+op "utimes 2112"        utimes /docs/hello.txt 4500000000 0 && ok "a time after 2038"
+expect_eq "reads back after 2038" "4500000000.000000000" \
+          "$("$DUMP" "$IMG" stat /docs/hello.txt 2>/dev/null | awk '/^mtime:/{print $2}')"
+expect_eq "with the epoch bits where Linux reads them" "0x0c388d00:00000001" \
+          "$(debugfs -R "stat /docs/hello.txt" "$IMG" 2>/dev/null | sed -n 's/^ *mtime: \(0x[0-9a-f]*:[0-9a-f]*\).*/\1/p')"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

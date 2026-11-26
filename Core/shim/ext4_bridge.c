@@ -1949,6 +1949,94 @@ static uint32_t nsec_from_extra(uint32_t extra)
     return extra >> 2;
 }
 
+/*
+ * Owner, group and the four times, at their full width.
+ *
+ * lwext4's accessors are the 1993 inode: ext4_inode_get_uid reads the low
+ * sixteen bits and ext4_inode_set_uid assigns a 32-bit value to that
+ * sixteen-bit field, so uid 100000 read back as 34464 and a chown wrote the
+ * low half and left the high half as it was. Times were the 32-bit seconds
+ * alone, read unsigned: a date before 1970 came back in 2106, one after 2038
+ * in the past, and nothing ever wrote the nanoseconds -- so a copy that
+ * preserves times lost them, and rsync, which compares them, re-sent every
+ * file on every run.
+ *
+ * ext4's encoding: the *_extra word carries nanoseconds in its upper thirty
+ * bits and two more bits of seconds in its lower two, added to the signed
+ * 32-bit base as (epoch << 32). The extra words exist only where the inode's
+ * i_extra_isize reaches them.
+ */
+static uint32_t inode_uid(struct ext4_inode *i)
+{
+    return (uint32_t)to_le16(i->uid) |
+           ((uint32_t)to_le16(i->osd2.linux2.uid_high) << 16);
+}
+
+static uint32_t inode_gid(struct ext4_inode *i)
+{
+    return (uint32_t)to_le16(i->gid) |
+           ((uint32_t)to_le16(i->osd2.linux2.gid_high) << 16);
+}
+
+static void inode_set_uid(struct ext4_inode *i, uint32_t uid)
+{
+    i->uid = to_le16((uint16_t)uid);
+    i->osd2.linux2.uid_high = to_le16((uint16_t)(uid >> 16));
+}
+
+static void inode_set_gid(struct ext4_inode *i, uint32_t gid)
+{
+    i->gid = to_le16((uint16_t)gid);
+    i->osd2.linux2.gid_high = to_le16((uint16_t)(gid >> 16));
+}
+
+/* Whether the extra word at `extra` lies inside this inode's extra area. */
+static bool inode_has_extra(struct ext4_fs *fs, struct ext4_inode *i,
+                            const uint32_t *extra)
+{
+    size_t end = (size_t)((const uint8_t *)extra - (const uint8_t *)i) + 4;
+    return ext4_get16(&fs->sb, inode_size) > EXT4_GOOD_OLD_INODE_SIZE &&
+           end <= (size_t)EXT4_GOOD_OLD_INODE_SIZE +
+                  ext4_inode_get_extra_isize(&fs->sb, i);
+}
+
+static int64_t time_decode(uint32_t base_le, uint32_t extra, bool has_extra,
+                           uint32_t *ns)
+{
+    int64_t sec = (int32_t)to_le32(base_le);
+    if (has_extra) {
+        sec += (int64_t)(extra & 3) << 32;
+        if (ns)
+            *ns = extra >> 2;
+    } else if (ns) {
+        *ns = 0;
+    }
+    return sec;
+}
+
+static void time_encode(uint32_t *base, uint32_t *extra, bool has_extra,
+                        int64_t sec, uint32_t ns)
+{
+    if (ns > 999999999u)
+        ns = 999999999u;
+    if (has_extra) {
+        /* What the two epoch bits can add on top of a signed 32-bit base. */
+        if (sec < INT32_MIN)
+            sec = INT32_MIN;
+        if (sec > (int64_t)INT32_MAX + (3ll << 32))
+            sec = (int64_t)INT32_MAX + (3ll << 32);
+        uint32_t epoch = (uint32_t)(((sec - (int32_t)(uint32_t)sec) >> 32) & 3);
+        *base  = to_le32((uint32_t)sec);
+        *extra = to_le32((ns << 2) | epoch);
+    } else {
+        if (sec < INT32_MIN)
+            sec = INT32_MIN;
+        if (sec > INT32_MAX)
+            sec = INT32_MAX;
+        *base = to_le32((uint32_t)(int32_t)sec);
+    }
+}
+
 int ext4b_getattr(ext4b_device *dev, uint32_t inode, ext4b_attrs *out)
 {
     if (!dev || !dev->mounted || !out || inode == 0)
@@ -1970,8 +2058,8 @@ int ext4b_getattr(ext4b_device *dev, uint32_t inode, ext4b_attrs *out)
     out->inode       = inode;
     out->type        = type_from_mode(mode);
     out->mode        = mode & 0x0FFF;
-    out->uid         = ext4_inode_get_uid(ref.inode);
-    out->gid         = ext4_inode_get_gid(ref.inode);
+    out->uid         = inode_uid(ref.inode);
+    out->gid         = inode_gid(ref.inode);
     out->link_count  = ext4_inode_get_links_cnt(ref.inode);
     out->size        = ext4_inode_get_size(sb, ref.inode);
     out->flags       = ext4_inode_get_flags(ref.inode);
@@ -1981,22 +2069,28 @@ int ext4b_getattr(ext4b_device *dev, uint32_t inode, ext4b_attrs *out)
     /* blocks_count is expressed in 512-byte units regardless of block size. */
     out->alloc_size = ext4_inode_get_blocks_count(sb, ref.inode) * 512ull;
 
-    out->atime = (int64_t)ext4_inode_get_access_time(ref.inode);
-    out->mtime = (int64_t)ext4_inode_get_modif_time(ref.inode);
-    out->ctime = (int64_t)ext4_inode_get_change_inode_time(ref.inode);
-
-    /* Creation time and sub-second precision only exist on inodes large
-     * enough to carry the extra fields. */
-    uint16_t extra_isize = ext4_inode_get_extra_isize(sb, ref.inode);
-    if (extra_isize >= 24) {
-        out->crtime    = (int64_t)to_le32(ref.inode->crtime);
-        out->crtime_ns = nsec_from_extra(to_le32(ref.inode->crtime_extra));
-        out->atime_ns  = nsec_from_extra(to_le32(ref.inode->atime_extra));
-        out->mtime_ns  = nsec_from_extra(to_le32(ref.inode->mtime_extra));
-        out->ctime_ns  = nsec_from_extra(to_le32(ref.inode->ctime_extra));
-    } else {
-        out->crtime = out->mtime;   /* best available approximation */
+    {
+        struct ext4_inode *i = ref.inode;
+        out->atime = time_decode(i->access_time, to_le32(i->atime_extra),
+                                 inode_has_extra(fs, i, &i->atime_extra),
+                                 &out->atime_ns);
+        out->mtime = time_decode(i->modification_time, to_le32(i->mtime_extra),
+                                 inode_has_extra(fs, i, &i->mtime_extra),
+                                 &out->mtime_ns);
+        out->ctime = time_decode(i->change_inode_time, to_le32(i->ctime_extra),
+                                 inode_has_extra(fs, i, &i->ctime_extra),
+                                 &out->ctime_ns);
+        /* Creation time only exists on inodes large enough to carry it. */
+        if (inode_has_extra(fs, i, &i->crtime)) {
+            out->crtime = time_decode(i->crtime, to_le32(i->crtime_extra),
+                                      inode_has_extra(fs, i, &i->crtime_extra),
+                                      &out->crtime_ns);
+        } else {
+            out->crtime    = out->mtime;   /* best available approximation */
+            out->crtime_ns = out->mtime_ns;
+        }
     }
+    (void)nsec_from_extra;
 
     ext4_fs_put_inode_ref(&ref);
     return EOK;
@@ -2819,16 +2913,27 @@ static uint32_t now_seconds(void)
 static void touch(struct ext4_fs *fs, struct ext4_inode_ref *ref,
                   touch_flags which)
 {
-    uint32_t t = now_seconds();
+    struct ext4_inode *i = ref->inode;
+    struct timespec ts = { 0, 0 };
+    (void)clock_gettime(CLOCK_REALTIME, &ts);
+    int64_t  t  = (int64_t)ts.tv_sec;
+    uint32_t ns = (uint32_t)ts.tv_nsec;
 
-    if (which & TOUCH_ATIME) ext4_inode_set_access_time(ref->inode, t);
-    if (which & TOUCH_MTIME) ext4_inode_set_modif_time(ref->inode, t);
-    if (which & TOUCH_CTIME) ext4_inode_set_change_inode_time(ref->inode, t);
-
-    if (ext4_inode_get_extra_isize(&fs->sb, ref->inode) >= 24) {
-        if (which & TOUCH_CRTIME)
-            ref->inode->crtime = to_le32(t);
-    }
+    /* With the nanoseconds, and the epoch bits: the seconds alone left
+     * whatever nanoseconds the inode had under the new second, so a file
+     * Linux last wrote at .987 and this driver touched kept the .987. */
+    if (which & TOUCH_ATIME)
+        time_encode(&i->access_time, &i->atime_extra,
+                    inode_has_extra(fs, i, &i->atime_extra), t, ns);
+    if (which & TOUCH_MTIME)
+        time_encode(&i->modification_time, &i->mtime_extra,
+                    inode_has_extra(fs, i, &i->mtime_extra), t, ns);
+    if (which & TOUCH_CTIME)
+        time_encode(&i->change_inode_time, &i->ctime_extra,
+                    inode_has_extra(fs, i, &i->ctime_extra), t, ns);
+    if ((which & TOUCH_CRTIME) && inode_has_extra(fs, i, &i->crtime))
+        time_encode(&i->crtime, &i->crtime_extra,
+                    inode_has_extra(fs, i, &i->crtime_extra), t, ns);
     ref->dirty = true;
 }
 
@@ -3148,8 +3253,8 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
     uint32_t full_mode = ext4_inode_get_mode(&fs->sb, child.inode);
     full_mode = (full_mode & EXT4_INODE_MODE_TYPE_MASK) | (mode & 0x0FFF);
     ext4_inode_set_mode(&fs->sb, child.inode, full_mode);
-    ext4_inode_set_uid(child.inode, uid);
-    ext4_inode_set_gid(child.inode, gid);
+    inode_set_uid(child.inode, uid);
+    inode_set_gid(child.inode, gid);
     touch(fs, &child, TOUCH_ATIME | TOUCH_MTIME | TOUCH_CTIME | TOUCH_CRTIME);
     child.dirty = true;
 
@@ -5019,10 +5124,25 @@ int ext4b_setattr(ext4b_device *dev,
         m = (m & EXT4_INODE_MODE_TYPE_MASK) | (attrs->mode & 0x0FFF);
         ext4_inode_set_mode(&fs->sb, ref.inode, m);
     }
-    if (mask & EXT4B_SET_UID)   ext4_inode_set_uid(ref.inode, attrs->uid);
-    if (mask & EXT4B_SET_GID)   ext4_inode_set_gid(ref.inode, attrs->gid);
-    if (mask & EXT4B_SET_ATIME) ext4_inode_set_access_time(ref.inode, (uint32_t)attrs->atime);
-    if (mask & EXT4B_SET_MTIME) ext4_inode_set_modif_time(ref.inode, (uint32_t)attrs->mtime);
+    if (mask & EXT4B_SET_UID)   inode_set_uid(ref.inode, attrs->uid);
+    if (mask & EXT4B_SET_GID)   inode_set_gid(ref.inode, attrs->gid);
+    {
+        struct ext4_inode *i = ref.inode;
+        if (mask & EXT4B_SET_ATIME)
+            time_encode(&i->access_time, &i->atime_extra,
+                        inode_has_extra(fs, i, &i->atime_extra),
+                        attrs->atime, attrs->atime_ns);
+        if (mask & EXT4B_SET_MTIME)
+            time_encode(&i->modification_time, &i->mtime_extra,
+                        inode_has_extra(fs, i, &i->mtime_extra),
+                        attrs->mtime, attrs->mtime_ns);
+        /* A creation time on an inode with nowhere to keep one is dropped,
+         * not refused: a copy that preserves times must not fail for it. */
+        if ((mask & EXT4B_SET_CRTIME) && inode_has_extra(fs, i, &i->crtime))
+            time_encode(&i->crtime, &i->crtime_extra,
+                        inode_has_extra(fs, i, &i->crtime_extra),
+                        attrs->crtime, attrs->crtime_ns);
+    }
 
     /* Any attribute change updates ctime, by definition. */
     touch(fs, &ref, TOUCH_CTIME);

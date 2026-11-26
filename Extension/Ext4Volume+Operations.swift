@@ -239,12 +239,25 @@ extension Ext4Volume: FSVolume.Operations {
         if request.isValid(.accessTime) {
             mask |= EXT4B_SET_ATIME.rawValue
             attrs.atime = Int64(request.accessTime.tv_sec)
+            attrs.atime_ns = UInt32(clamping: request.accessTime.tv_nsec)
             consumed.insert(.accessTime)
         }
         if request.isValid(.modifyTime) {
             mask |= EXT4B_SET_MTIME.rawValue
             attrs.mtime = Int64(request.modifyTime.tv_sec)
+            // With the nanoseconds. Seconds alone made every preserved time
+            // a whole second: rsync, which compares them, re-sent every file
+            // on every run.
+            attrs.mtime_ns = UInt32(clamping: request.modifyTime.tv_nsec)
             consumed.insert(.modifyTime)
+        }
+        if request.isValid(.birthTime) {
+            // Never consumed before, so a copied file's Date Created was the
+            // moment of the copy.
+            mask |= EXT4B_SET_CRTIME.rawValue
+            attrs.crtime = Int64(request.birthTime.tv_sec)
+            attrs.crtime_ns = UInt32(clamping: request.birthTime.tv_nsec)
+            consumed.insert(.birthTime)
         }
 
         // Flags can be read but not written. lwext4 offers no way to rewrite

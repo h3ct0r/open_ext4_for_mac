@@ -407,7 +407,14 @@ typedef enum {
     EXT4B_SET_SIZE  = 1 << 3,
     EXT4B_SET_ATIME = 1 << 4,
     EXT4B_SET_MTIME = 1 << 5,
+    EXT4B_SET_CRTIME = 1 << 6,   /* creation time; needs a 256-byte inode */
 } ext4b_setattr_mask;
+
+/* ext4b_setattr takes each time as seconds in *time and nanoseconds in
+ * *time_ns, the same fields ext4b_getattr fills. Seconds are signed and 34
+ * bits wide on an inode with the extra fields (1901 to 2446); on a 128-byte
+ * inode they are 32 bits and the nanoseconds are dropped, because there is
+ * nowhere to put them. */
 
 /// Create a regular file, directory, FIFO or socket in `parent_inode`.
 /// `mode` carries permission bits only; the type comes from `type`.
