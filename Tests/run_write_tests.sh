@@ -818,6 +818,34 @@ sys.exit(0 if d == bytes(want) else 1)"; then
   fi
 done
 
+# ============================================================== full volume ==
+echo
+echo "creating on a volume that has just filled up"
+# A create that fails has to leave a volume e2fsck calls clean, and under
+# batching -- one transaction for many operations, which is how the mounted
+# driver runs and what `script` does here -- a failure is committed with its
+# siblings, not rolled back. It left a half-made inode behind ("Deleted
+# inode has zero dtime", and a checksum mismatch on ext4), and a failed
+# mkdir left its name in the parent.
+for gen in ext4 ext3 ext2; do
+  full_img="$TMP/full-$gen.img"
+  rm -f "$full_img"; dd if=/dev/zero of="$full_img" bs=1048576 count=16 2>/dev/null
+  mke2fs -q -F -t "$gen" -N 2048 "$full_img" >/dev/null 2>&1 || continue
+  dd if=/dev/urandom of="$TMP/fill.bin" bs=1048576 count=20 2>/dev/null
+  "$DUMP" "$full_img" put /fill "$TMP/fill.bin" >/dev/null 2>&1
+  { echo "create /x"; echo "mkdir /newdir"
+    for i in $(seq 1 300); do echo "create /c$i"; echo "mkdir /d$i"; done; } > "$TMP/full.txt"
+  EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$full_img" script "$TMP/full.txt" > "$TMP/full.out" 2>&1
+  refused=$(grep -c 'no space' "$TMP/full.out")
+  IMG="$full_img"
+  if [ "$refused" -gt 0 ] && fsck_clean "after $refused creates refused for space on $gen"; then
+    ok "$gen: $refused creates refused for space, and e2fsck finds nothing left behind"
+  elif [ "$refused" -eq 0 ]; then
+    bad "$gen: the volume filled" "no create was refused, so the cell tested nothing"
+  fi
+done
+rm -f "$TMP/fill.bin"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

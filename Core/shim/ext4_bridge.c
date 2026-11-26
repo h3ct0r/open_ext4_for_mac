@@ -3014,8 +3014,16 @@ static int link_child(struct ext4_fs *fs,
 #if CONFIG_DIR_INDEX_ENABLE
         if (ext4_sb_feature_com(&fs->sb, EXT4_FCOM_DIR_INDEX)) {
             r = ext4_dir_dx_init(child, parent);
-            if (r != EOK)
+            if (r != EOK) {
+                /* The name is already in the parent. The linear branch
+                 * below takes it back out when it fails; this one returned
+                 * with it in place, so a mkdir on a full volume said "no
+                 * space left" and left the name behind, pointing at an
+                 * inode the caller then freed ("Entry 'newdir' has
+                 * deleted/unused inode 15"). */
+                ext4_dir_remove_entry(parent, name, name_len);
                 return r;
+            }
             ext4_inode_set_flag(child->inode, EXT4_INODE_FLAG_INDEX);
             child->dirty = true;
         } else
@@ -3194,6 +3202,30 @@ static uint32_t dir_parent_inode(struct ext4_fs *fs, uint32_t dir_inode)
 
 /* ---------------------------------------------------------------- create -- */
 
+/*
+ * Give back an inode that was allocated for a create which then failed.
+ *
+ * Under batching -- which is how the mounted driver runs -- a failed
+ * operation does not roll back: txn_finish commits it with its siblings. So
+ * whatever a failed create leaves has to be a consistent volume. It was not:
+ * the inode was freed in the bitmap and then its reference dropped with
+ * `dirty = false`, so the table kept a half-made inode -- a mode, a link
+ * count, no deletion time, and on ext4 a checksum that no longer matched --
+ * and any block the attempt had taken stayed allocated to it. e2fsck on a
+ * volume that had merely filled up: "Deleted inode 166 has zero dtime".
+ *
+ * As unlink leaves one: no links, a deletion time, no blocks, and written
+ * back.
+ */
+static void discard_new_inode(struct ext4_inode_ref *child)
+{
+    ext4_inode_set_links_cnt(child->inode, 0);
+    ext4_inode_set_del_time(child->inode, now_seconds());
+    (void)ext4_fs_truncate_inode(child, 0);
+    (void)ext4_fs_free_inode(child);
+    child->dirty = true;
+}
+
 static int create_common(ext4b_device *dev, struct ext4_fs *fs,
                          uint32_t parent_inode,
                          const char *name, size_t name_len,
@@ -3260,8 +3292,7 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
 
     r = link_child(fs, &parent, &child, name, (uint32_t)name_len, false, false);
     if (r != EOK) {
-        ext4_fs_free_inode(&child);
-        child.dirty = false;
+        discard_new_inode(&child);
         ext4_fs_put_inode_ref(&child);
         ext4_fs_put_inode_ref(&parent);
         return txn_finish(dev, fs, r);
@@ -3304,10 +3335,7 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
                  * happened.
                  */
                 ext4_dir_remove_entry(&parent, name, (uint32_t)name_len);
-                ext4_fs_inode_links_count_dec(&child);
-                ext4_inode_set_del_time(child.inode, now_seconds());
-                ext4_fs_free_inode(&child);
-                child.dirty = false;
+                discard_new_inode(&child);
                 ext4_fs_put_inode_ref(&child);
                 ext4_fs_put_inode_ref(&parent);
                 return txn_finish(dev, fs, r);
