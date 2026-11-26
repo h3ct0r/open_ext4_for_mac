@@ -4511,7 +4511,6 @@ no_reservation:
     /* Logical blocks this call appended, [lo, hi): theirs is the only
      * content the blocks have ever had as part of this file. */
     uint32_t fresh_lo = 0, fresh_hi = 0;
-    uint8_t *zero_block = NULL;
     const bool extent_mapped =
         ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS);
 
@@ -4641,6 +4640,11 @@ no_reservation:
                 if (ext4_extent_map_range(&ref, lblk, 1, &at, &n_lb,
                                           &unwr) == EOK && at == 0)
                     fresh = true;
+            } else if (!fresh) {
+                ext4_fsblk_t at = 0;
+                if (ext4_fs_get_inode_dblk_idx(&ref, lblk, &at, true) == EOK &&
+                    at == 0)
+                    fresh = true;
             }
             r = ext4_fs_init_inode_dblk_idx(&ref, lblk, &fblk);
         } else {
@@ -4654,12 +4658,11 @@ no_reservation:
              * as they came -- allocated, marked written, never zeroed -- so a
              * write at 40 KiB into an empty file returned 40 KiB of some
              * deleted file's contents, and a sparse write on a full volume
-             * failed for want of blocks it was never going to use. An
-             * indirect-mapped file (ext2/ext3) still gets its gap allocated,
-             * because this driver cannot yet write into a hole there; each
-             * such block is zeroed as it is taken.
+             * failed for want of blocks it was never going to use. The same
+             * for an indirect-mapped file (ext2/ext3), now that a hole there
+             * can be written into (lwext4 0094).
              */
-            if (extent_mapped && have_blocks < lblk)
+            if (have_blocks < lblk)
                 have_blocks = lblk;
 
             /*
@@ -4704,21 +4707,6 @@ no_reservation:
                                                     want, &got);
                 if (r != EOK)
                     break;
-                if (have_blocks < lblk && fblk != 0) {
-                    /* An indirect file's gap block: nothing will write it,
-                     * so it must not keep what it held. */
-                    if (!zero_block)
-                        zero_block = calloc(1, bsize);
-                    r = zero_block
-                      ? ext4_block_writebytes(&dev->bdev,
-                                              (uint64_t)fblk * bsize,
-                                              zero_block, bsize)
-                      : ENOMEM;
-                    if (r != EOK)
-                        break;
-                    ext4_bcache_update_if_cached(dev->bdev.bc, fblk, 0,
-                                                 zero_block, bsize);
-                }
                 have_blocks += got;
             }
             fresh_hi = have_blocks;
@@ -4851,7 +4839,6 @@ no_reservation:
         touch(fs, &ref, TOUCH_MTIME | TOUCH_CTIME);
         ref.dirty = true;
     }
-    free(zero_block);
 
     /* A partial write that made progress is still a success; the caller sees
      * how far it got. Report an error only when nothing was written -- that

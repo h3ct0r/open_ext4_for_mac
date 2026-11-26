@@ -791,6 +791,33 @@ expect_eq "reads back after 2038" "4500000000.000000000" \
 expect_eq "with the epoch bits where Linux reads them" "0x0c388d00:00000001" \
           "$(debugfs -R "stat /docs/hello.txt" "$IMG" 2>/dev/null | sed -n 's/^ *mtime: \(0x[0-9a-f]*:[0-9a-f]*\).*/\1/p')"
 
+# ============================================================ ext2/3 holes ==
+echo
+echo "writing into a hole on ext2 and ext3"
+# Files without extents map blocks through indirect blocks, and for those the
+# "map this block, allocating if it is a hole" call allocated nothing: it
+# returned block 0 and the write failed "I/O error". Truncate a file up and
+# write into it, or seek and write -- every such program failed on ext2/3 and
+# worked on ext4.
+for gen in ext2 ext3; do
+  hole_img="$TMP/hole-$gen.img"
+  rm -f "$hole_img"; dd if=/dev/zero of="$hole_img" bs=1048576 count=16 2>/dev/null
+  mke2fs -q -F -t "$gen" "$hole_img" >/dev/null 2>&1 || continue
+  IMG="$hole_img"
+  op "$gen create"        create /f && op "$gen truncate up" truncate /f 100000 \
+    && op "$gen write in a hole" write /f DATA 50000 && ok "$gen: a write into a hole lands"
+  op "$gen sparse write"  write /f TAIL 9000000 && ok "$gen: and one far past the end, through the double-indirect block"
+  if "$DUMP" "$IMG" cat /f 2>/dev/null | python3 -c "
+import sys
+d = sys.stdin.buffer.read()
+want = bytearray(9000004); want[50000:50004] = b'DATA'; want[9000000:] = b'TAIL'
+sys.exit(0 if d == bytes(want) else 1)"; then
+    ok "$gen: the file is zeros but for what was written"
+  else
+    bad "$gen: the file is zeros but for what was written"
+  fi
+done
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

@@ -1619,11 +1619,53 @@ int ext4_fs_get_inode_dblk_idx(struct ext4_inode_ref *inode_ref,
 						   false, support_unwritten);
 }
 
+static int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
+				       ext4_lblk_t iblock, ext4_fsblk_t fblock);
+
 int ext4_fs_init_inode_dblk_idx(struct ext4_inode_ref *inode_ref,
 				ext4_lblk_t iblock, ext4_fsblk_t *fblock)
 {
-	return ext4_fs_get_inode_dblk_idx_internal(inode_ref, iblock, fblock,
-						   true, true);
+	int rc = ext4_fs_get_inode_dblk_idx_internal(inode_ref, iblock, fblock,
+						     true, true);
+	if (rc != EOK || *fblock != 0)
+		return rc;
+
+#if CONFIG_EXTENT_ENABLE && CONFIG_EXTENTS_ENABLE
+	/* An extent file's hole was filled by the lookup itself. */
+	if ((ext4_sb_feature_incom(&inode_ref->fs->sb, EXT4_FINCOM_EXTENTS)) &&
+	    (ext4_inode_has_flag(inode_ref->inode, EXT4_INODE_FLAG_EXTENTS)))
+		return rc;
+#endif
+	/*
+	 * A hole in an indirect-mapped file (ext2, ext3, ext4 without
+	 * extents). "Init" promised a block and for these files returned 0:
+	 * the create flag reached only the extent branch, so every caller
+	 * that writes into a hole -- truncate up then write, any program that
+	 * seeks -- was told there was no block, and the shim made that EIO.
+	 * Allocate and map it, as the append below does for the block past
+	 * the end.
+	 */
+	if (ext4_inode_get_size(&inode_ref->fs->sb, inode_ref->inode) == 0)
+		return rc;
+	{
+		ext4_fsblk_t goal, phys;
+
+		rc = ext4_fs_indirect_find_goal(inode_ref, &goal);
+		if (rc != EOK)
+			return rc;
+		rc = ext4_balloc_alloc_block(inode_ref, goal, &phys);
+		if (rc != EOK)
+			return rc;
+		rc = ext4_fs_set_inode_data_block_index(inode_ref, iblock,
+							phys);
+		if (rc != EOK) {
+			ext4_balloc_free_block(inode_ref, phys);
+			return rc;
+		}
+		inode_ref->dirty = true;
+		*fblock = phys;
+	}
+	return EOK;
 }
 
 static int ext4_fs_set_inode_data_block_index(struct ext4_inode_ref *inode_ref,
