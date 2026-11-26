@@ -58,6 +58,7 @@
 #include <ext4_inode.h>
 #include <ext4_ialloc.h>
 #include <ext4_extent.h>
+#include <ext4_xattr.h>
 
 #include <string.h>
 
