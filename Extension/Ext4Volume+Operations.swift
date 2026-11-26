@@ -81,7 +81,11 @@ extension Ext4Volume: FSVolume.Operations {
     /// only reads fields out of the in-memory superblock -- no block cache, no
     /// I/O. The worst outcome is a free-block count one transaction stale.
     var volumeStatistics: FSStatFSResult {
-        let result = FSStatFSResult(fileSystemTypeName: "ext\(probe.generation)")
+        // The FSShortName in Info.plist, as the header requires -- "ext4" for
+        // all three, with the generation in the subtype below. It said
+        // "ext2" or "ext3" for those volumes, a type name no module
+        // registers.
+        let result = FSStatFSResult(fileSystemTypeName: "ext4")
         // The personality in Info.plist: FSSubType 0, 1, 2 for ext2, ext3,
         // ext4. Never set, so every volume reported 0 -- ext2.
         result.fileSystemSubType = max(0, Int(probe.generation) - 2)
@@ -328,7 +332,7 @@ extension Ext4Volume: FSVolume.Operations {
             throw Ext4Error.noEntry
         }
 
-        let inode = try await executor.run { [self] in
+        let (inode, stored) = try await executor.run { [self] () -> (UInt32, Data) in
             let dev = try device
             // Exact bytes first; the other canonical form only if that misses.
             var lastRC: Int32 = Int32(ENOENT)
@@ -340,15 +344,20 @@ extension Ext4Volume: FSVolume.Operations {
                                  raw.baseAddress!.assumingMemoryBound(to: CChar.self),
                                  raw.count, &found, &type)
                 }
-                if rc == 0 { return found }
+                if rc == 0 { return (found, candidate) }
                 lastRC = rc
             }
             try Ext4Error.check(lastRC)
-            return UInt32(0)
+            return (UInt32(0), nameData)
         }
         let found = self.item(for: inode)
         found.parent = dir.inode
-        return (found, name)
+        // The name as it is stored, which is what the second half of the
+        // reply is for. When the match was the other Unicode form -- a name
+        // Linux wrote composed, asked for decomposed -- this returned the
+        // caller's bytes, and the kernel cached a name the directory does
+        // not contain.
+        return (found, stored == nameData ? name : FSFileName(data: stored))
     }
 
     func enumerateDirectory(_ directory: FSItem,
@@ -400,9 +409,13 @@ extension Ext4Volume: FSVolume.Operations {
             let rc = ext4b_readlink(try device, ext4Item.inode,
                                     &buffer, buffer.count, &length)
             try Ext4Error.check(rc, "readlink(\(ext4Item.inode))")
-            return String(cString: buffer)
+            guard length <= buffer.count else { throw Ext4Error.posix(ENAMETOOLONG) }
+            return buffer.withUnsafeBytes { Data($0.prefix(length)) }
         }
-        return FSFileName(string: target)
+        // The target's bytes, as stored. It went through String(cString:),
+        // which replaces bytes that are not UTF-8 -- a link Linux made to a
+        // Latin-1 name pointed somewhere else on this Mac.
+        return FSFileName(data: target)
     }
 
     // MARK: - Mutating operations
