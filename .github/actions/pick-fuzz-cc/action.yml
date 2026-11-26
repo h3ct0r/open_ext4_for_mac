@@ -18,9 +18,15 @@ runs:
           [ -x "$cc" ] || continue
           rt="$("$cc" -print-libgcc-file-name 2>/dev/null)" || continue
           if [ -f "$(dirname "$rt")/libclang_rt.fuzzer_osx.a" ]; then
-            echo "fuzz_cc=$cc" >> "$GITHUB_OUTPUT"; echo "fuzz cc: $cc"; exit 0
+            # Into the environment too: the Makefile's FUZZ_CC is ?=, so every
+            # later `make fuzz` then uses this compiler rather than its own
+            # Homebrew default -- which the day the picker chooses Xcode's is
+            # a compiler that was never installed.
+            echo "fuzz_cc=$cc" >> "$GITHUB_OUTPUT"; echo "FUZZ_CC=$cc" >> "$GITHUB_ENV"
+            echo "fuzz cc: $cc"; exit 0
           fi
         done
-        brew install llvm
+        brew install llvm || { sleep 15; brew install llvm; }
+        echo "FUZZ_CC=/opt/homebrew/opt/llvm/bin/clang" >> "$GITHUB_ENV"
         echo "fuzz_cc=/opt/homebrew/opt/llvm/bin/clang" >> "$GITHUB_OUTPUT"
         echo "fuzz cc: /opt/homebrew/opt/llvm/bin/clang (installed)"

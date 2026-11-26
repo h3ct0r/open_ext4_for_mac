@@ -4,4 +4,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    labels: [ci]
+    # A label that does not exist is dropped with a warning on every PR; the
+    # repository has no "ci" label.
+    labels: [dependencies]

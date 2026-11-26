@@ -274,8 +274,11 @@ listed=$(make -s -C "$ROOT" help 2>/dev/null | grep -cE '^  [a-zA-Z0-9_-]+ ')
 [ "$documented" -gt 0 ] && [ "$documented" = "$listed" ] \
   && ok "make help lists every documented target ($listed)" \
   || bad "make help lists every documented target" "$documented documented, $listed listed"
+# Captured once, then matched: `make help | grep -q` under pipefail reads as a
+# miss the day the list outgrows one pipe buffer and grep exits early.
+help_text=$(make -s -C "$ROOT" help 2>/dev/null)
 for t in install validate release uninstall check-extension; do
-  make -s -C "$ROOT" help 2>/dev/null | grep -qE "^  $t " \
+  grep -qE "^  $t " <<<"$help_text" \
     && ok "  and '$t' is among them" || bad "  and '$t' is among them"
 done
 

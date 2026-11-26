@@ -49,7 +49,10 @@ OUT="$ROOT/build/ci-linux"
 # The sweeps are long: 203 cut points, each a mount and an e2fsck, and the
 # reorder sweep is bigger again. 900s is the offline set's number and it is
 # not enough here.
-STAGE_TIMEOUT="${CI_STAGE_TIMEOUT:-2700}"
+# Fifteen minutes. The whole set takes about four on the runner, and this was
+# forty-five: two hung stages ran into the job's own sixty-minute limit and
+# the job died before printing the summary that says which.
+STAGE_TIMEOUT="${CI_STAGE_TIMEOUT:-900}"
 
 ci_begin
 

@@ -38,6 +38,11 @@ jobs:
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-macos
+        with:
+          # The release build formats its sample volume with ext4dump and
+          # needs nothing from e2fsprogs: one fewer Homebrew install between
+          # a tag and a published DMG.
+          e2fsprogs: 'false'
 
       - name: sign, check, and unless dry-run notarize and publish
         env:

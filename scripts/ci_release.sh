@@ -144,6 +144,16 @@ if [ -n "$DRY_RUN" ]; then
   exit 0
 fi
 
+# A real release is made from its tag and nowhere else. A dispatched run with
+# dry_run unticked would otherwise notarize whatever commit it was started on
+# and `gh release create` would make the tag itself, on the default branch's
+# head -- a release of code nobody tagged.
+want_ref="refs/tags/v$(tr -d '[:space:]' < VERSION)"
+if [ "${GITHUB_REF:-}" != "$want_ref" ]; then
+  echo "release: a real release runs from $want_ref, not ${GITHUB_REF:-a shell}; use dry_run, or push the tag"
+  exit 1
+fi
+
 # ---------------------------------------------------------------- notarize --
 KEY="$(mktemp -d)/AuthKey.p8"; unb64 NOTARY_KEY "$KEY"
 grep -q "BEGIN PRIVATE KEY" "$KEY" || { echo "release: NOTARY_KEY is not a .p8 private key"; exit 1; }
@@ -159,5 +169,5 @@ notes="$(mktemp)"
 # section, what every release has to tell a new user, and the hash of the
 # DMG -- this one, as stapled.
 bash scripts/release_notes.sh "$version" "$DMG" > "$notes"
-gh release create "v$version" "$DMG" --title "v$version" --notes-file "$notes"
+gh release create "v$version" "$DMG" --title "v$version" --notes-file "$notes" --verify-tag
 echo "release: published v$version"
