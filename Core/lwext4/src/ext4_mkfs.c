@@ -761,7 +761,11 @@ static int alloc_inodes(struct ext4_fs *fs)
 			break;
 		}
 
+		/* The one caller that may be handed a reserved inode: these
+		 * eleven ARE the reserved inodes, taken in order. */
+		fs->allocating_reserved_inodes = true;
 		r = ext4_fs_alloc_inode(fs, &inode_ref, filetype);
+		fs->allocating_reserved_inodes = false;
 		if (r != EOK)
 			return r;
 

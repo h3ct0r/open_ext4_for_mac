@@ -1,0 +1,18 @@
+{
+  "id": "0030",
+  "slug": "reserved-inodes-the-bitmap-calls-free",
+  "found_by": "following 0029 (2026-11-25): that crash's create was given inode 1. The bad geometry is one way to get there; a damaged inode bitmap on an otherwise healthy volume is another, and it passes every gate.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 128 -O ^64bit -E lazy_itable_init=0,lazy_journal_init=0 on 4 MiB (journal, metadata_csum, flex_bg), one file /f written with debugfs; e2fsck clean",
+  "edits": [
+    {
+      "what": "group 0's inode bitmap (block 34), bytes 0-1",
+      "from": "ff 1f",
+      "to": "02 18",
+      "note": "only the root (inode 2) and inodes 12-13 stay in use; inodes 1, 3-8 and 9-11 read as free. Bitmap and descriptor checksums re-stamped with Tests/fuzz/ext4_csum.py, so nothing but the bits is wrong."
+    }
+  ],
+  "symptom": "ext4dump mkdir /d printed 'created inode 1': the new directory was written into the bad-blocks inode, and the next create took inode 3. No error, no log line; e2fsck afterwards finds a directory where a reserved inode should be.",
+  "fixed_by": "lwext4 0088 (docs/lwext4-changes.md) -- a reserved inode found free in group 0's bitmap is corruption and the allocation fails EIO, the kernel's 'reserved inode found cleared'",
+  "reproduce": "build/bin/ext4dump <img> mkdir /d   # 'created inode 1' without 0088, 'mkdir: I/O error' with it",
+  "note_on_detection": "run_bounds_tests.sh, under any build: the mkdir is refused and no reserved inode becomes a directory. Nothing crashes here, so the hostile suite's own three assertions pass either way."
+}

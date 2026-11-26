@@ -67,6 +67,12 @@ struct ext4_fs {
 
 	uint32_t last_inode_bg_id;
 
+	/**@brief  Set by ext4_mkfs while it lays down the reserved inodes,
+	 *         which it takes from the allocator one at a time. Anywhere
+	 *         else a reserved inode the bitmap calls free is corruption
+	 *         and ext4_ialloc_alloc_inode refuses it. */
+	bool allocating_reserved_inodes;
+
 	struct jbd_fs *jbd_fs;
 	struct jbd_journal *jbd_journal;
 	struct jbd_trans *curr_trans;

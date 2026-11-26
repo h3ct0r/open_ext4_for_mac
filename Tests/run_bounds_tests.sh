@@ -594,6 +594,41 @@ else
   echo "  (this mke2fs cannot make the geometry; cells skipped)"
 fi
 
+# --- the allocators do not hand out what the filesystem lives in ---------------
+echo
+echo "allocators and a damaged bitmap"
+# A bitmap is a record like any other, and a volume with a few of its bits
+# cleared passes every gate. What the inode allocator did with one: a mkdir
+# was given inode 1, the bad-blocks inode, and said nothing (fixture 0030).
+hostile_img() { gunzip -c "$ROOT/Tests/fixtures/hostile/$1"-*.img.gz > "$2" 2>/dev/null; }
+ALIMG="$WORK/alloc.img"
+if hostile_img 0030 "$ALIMG"; then
+  out=$("$DUMP" "$ALIMG" mkdir /d 2>&1); rc=$?
+  if grep -q '^created inode' <<<"$out"; then
+    bad "a reserved inode the bitmap calls free is not handed out" "$(grep '^created inode' <<<"$out")"
+  elif [ "$rc" -ge 128 ]; then
+    bad "a reserved inode the bitmap calls free is not handed out" "rc=$rc"
+  else
+    ok "a reserved inode the bitmap calls free is not handed out ($(grep -v '^\[core' <<<"$out" | tail -1))"
+  fi
+  kind=$(debugfs -R "stat <1>" "$ALIMG" 2>/dev/null | sed -n 's/.*Type: \([a-z]*\).*/\1/p' | head -1)
+  if [ "$kind" != "directory" ]; then
+    ok "and the bad-blocks inode is not a directory afterwards"
+  else
+    bad "and the bad-blocks inode is not a directory afterwards" "inode 1 is a $kind"
+  fi
+else
+  bad "hostile fixture 0030 unpacks"
+fi
+# And a healthy volume still gets the first free one: the refusal must not
+# reach an allocation that was never near a reserved inode.
+new_vol "$ALIMG" 4 4096
+out=$("$DUMP" "$ALIMG" mkdir /d 2>&1)
+case "$out" in
+  *"created inode 12"*) ok "a healthy volume's first new inode is still 12" ;;
+  *) bad "a healthy volume's first new inode is still 12" "$(grep -v '^\[core' <<<"$out" | tail -1)" ;;
+esac
+
 # --- two xattrs on one inode list cleanly -------------------------------------
 echo
 echo "two extended attributes on one inode"

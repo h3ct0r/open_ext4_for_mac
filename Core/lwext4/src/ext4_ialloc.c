@@ -346,6 +346,34 @@ int ext4_ialloc_alloc_inode(struct ext4_fs *fs, uint32_t *idx, bool is_dir)
 				continue;
 			}
 
+			/*
+			 * A reserved inode found free is corruption, not an
+			 * inode to hand out. Inodes below s_first_ino (11 on
+			 * every volume there is) are the bad-blocks list, the
+			 * root, the journal, the resize inode: mke2fs marks
+			 * them in use and nothing ever frees them. With their
+			 * bits cleared in group 0's bitmap this search returned
+			 * the first of them, and a mkdir was given inode 1 and
+			 * the next create inode 3 -- written over whatever was
+			 * there, on a volume that mounted without complaint
+			 * (the nightly's crash-e2858b6a went on to truncate
+			 * "its" inode 1 and tripped the allocator's assert).
+			 * The kernel's answer, ext4_new_inode: "reserved inode
+			 * found cleared". EIO for the same reason a bitmap that
+			 * fails its checksum gets it, above.
+			 */
+			if (bgid == 0 && !fs->allocating_reserved_inodes) {
+				uint32_t first_ino = ext4_get32(sb, first_inode);
+				if (ext4_get32(sb, rev_level) == 0 ||
+				    first_ino < 11)
+					first_ino = 11;
+				if (idx_in_bg + 1 < first_ino) {
+					ext4_block_set(fs->bdev, &b);
+					ext4_fs_put_block_group_ref(&bg_ref);
+					return EIO;
+				}
+			}
+
 			ext4_bmap_bit_set(b.data, idx_in_bg);
 
 			/* Free i-node found, save the bitmap */
