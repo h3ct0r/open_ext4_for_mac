@@ -199,7 +199,9 @@ enum Ext4Unlock {
     private static func storeCore(passphrase: UnsafeBufferPointer<UInt8>, devicePath: String) -> Result<(Container, Stored), UnlockFailure> {
         guard let source = headerSource(devicePath: devicePath),
               let device = RawDevice(path: source) else {
-            return .failure(UnlockFailure("cannot read a LUKS header for \(devicePath)"))
+            return .failure(UnlockFailure(
+                "cannot read a LUKS header for \(devicePath).\n"
+                + "Unplug the disk and plug it in again, then unlock it."))
         }
         var info = luks_info()
         guard luks_probe(device.context, rawDeviceRead, &info) == LUKS_OK else {
@@ -225,23 +227,27 @@ enum Ext4Unlock {
         let container = Container(uuid: uuid, version: Int(info.version),
                                   cipher: "\(text(info.cipher))-\(text(info.mode))",
                                   sectorSize: Int(info.sector_size))
-        // The exported header exists only to get us here.
-        try? FileManager.default.removeItem(
-            at: LUKSKeyStore.headerURL(uuid: uuid, in: LUKSKeyStore.directoryFromOutside()))
-
+        // The exported header exists only to get us here -- and it goes only
+        // once the key has somewhere to live. It was deleted first: a store
+        // that then failed left no key and no header, and on a physical disk,
+        // whose node this user cannot read, nothing to try again with short
+        // of unplugging it.
+        let directory = LUKSKeyStore.directoryFromOutside()
+        let stored: Stored
         do {
             try LUKSKeychain.store(masterKey: master, uuid: uuid,
                                    label: "ext4 volume \(uuid)")
-            return .success((container, .keychain))
+            stored = .keychain
         } catch {
-            let directory = LUKSKeyStore.directoryFromOutside()
             do {
                 try LUKSKeyStore.write(masterKey: master, uuid: uuid, in: directory)
-                return .success((container, .containerFile(directory)))
+                stored = .containerFile(directory)
             } catch {
                 return .failure(UnlockFailure("could not store the key: \(error)"))
             }
         }
+        try? FileManager.default.removeItem(at: LUKSKeyStore.headerURL(uuid: uuid, in: directory))
+        return .success((container, stored))
     }
 
     /// Whether a key is already waiting for this container.
@@ -337,9 +343,7 @@ enum Ext4Unlock {
 
         case .success(let (c, .keychain)):
             print("unlocked. The master key is in the keychain.")
-            print("")
-            print("The volume will mount until the key is forgotten:")
-            print("    Ext4Mac forget \(c.uuid)")
+            printNextSteps(devicePath: devicePath, uuid: c.uuid)
             return 0
 
         case .success(let (c, .containerFile(directory))):
@@ -349,19 +353,39 @@ enum Ext4Unlock {
             print("That file is readable by you and is not encrypted at rest.")
             print("Put App/Ext4Mac.provisionprofile in place and reinstall to")
             print("use the keychain instead; see docs/SIGNING.md.")
-            print("")
-            print("The volume will mount until the key is forgotten:")
-            print("    Ext4Mac forget \(c.uuid)")
+            printNextSteps(devicePath: devicePath, uuid: c.uuid)
             return 0
         }
+    }
+
+    /// What happens next, said with the real names. This used to end "the
+    /// volume will mount until the key is forgotten" and mount nothing: the
+    /// key is stored, but the disk that was refused a moment ago stays
+    /// refused until something asks for a mount again.
+    private static func printNextSteps(devicePath: String, uuid: String) {
+        let tool = "/Applications/Ext4Mac.app/Contents/MacOS/Ext4Mac"
+        let bsd = devicePath.hasPrefix("/dev/") ? String(devicePath.dropFirst(5)) : devicePath
+        print("")
+        print("Mount it now with:")
+        print("    \(tool) mount \(bsd)")
+        print("or unplug the disk and plug it in again. It will mount without asking")
+        print("until the key is forgotten:")
+        print("    \(tool) forget \(uuid)")
     }
 
     /// Drop a stored key. Takes a UUID, a device to read one from, or --all.
     static func forget(_ argument: String) -> Int32 {
         if argument == "--all" { return forgetAll(confirmed: false) }
-        let uuid = argument.hasPrefix("/dev/") ? containerUUID(devicePath: argument) : argument
-        guard let uuid else { return 1 }
+        guard let uuid = isDisk(argument) ? containerUUID(devicePath: argument) : argument
+        else { return 1 }
         return report(uuid: uuid, forget(uuid: uuid))
+    }
+
+    /// "/dev/disk4", "disk4" and "disk4s2" are disks; anything else is taken
+    /// for a UUID. `forget disk4` used to look for a key named "disk4".
+    private static func isDisk(_ argument: String) -> Bool {
+        let name = argument.hasPrefix("/dev/") ? String(argument.dropFirst(5)) : argument
+        return name.range(of: #"^r?disk[0-9]+(s[0-9]+)?$"#, options: .regularExpression) != nil
     }
 
     /// Say what happened, in the words of what happened.
@@ -529,7 +553,13 @@ enum Ext4Unlock {
     // MARK: - Helpers
 
     private static func containerUUID(devicePath: String) -> String? {
-        switch inspect(devicePath: devicePath) {
+        // DiskArbitration knows the container's UUID without reading the
+        // header -- which on a physical disk this user cannot read, and whose
+        // exported copy the unlock has already removed. Asking it first is
+        // what lets `forget /dev/disk4` work on the disk it is meant for.
+        let bsd = devicePath.hasPrefix("/dev/") ? String(devicePath.dropFirst(5)) : devicePath
+        if let uuid = Ext4Mount.volumeUUID(bsdName: bsd) { return uuid }
+        switch inspect(devicePath: "/dev/" + bsd) {
         case .success(let c): return c.uuid
         case .failure(let why): complain(why.message); return nil
         }

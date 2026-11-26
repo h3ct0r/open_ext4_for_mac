@@ -257,11 +257,20 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func diskAppeared(_ snapshot: Snapshot) {
-        guard !snapshot.bsdName.isEmpty,
-              LUKSVolumeName.matches(snapshot.volumeName) else { return }
+        guard !snapshot.bsdName.isEmpty else { return }
+        // Ours by name while it is locked -- the probe calls it "LUKSn
+        // Encrypted Volume" -- and by UUID once it is not: with a key stored,
+        // the probe names it after the filesystem inside, and a labelled one
+        // vanished from this menu, and with it Forget Key. The UUID is still
+        // the container's, so a stored key is the test.
+        let named = LUKSVolumeName.matches(snapshot.volumeName)
+        let keyed = !named && (snapshot.volumeUUID.map { Ext4Unlock.isUnlocked(uuid: $0) } ?? false)
+        guard named || keyed else { return }
 
         var volume = EncryptedVolume(bsdName: snapshot.bsdName,
-                                     displayName: snapshot.volumeName ?? "Encrypted Volume",
+                                     displayName: keyed
+                                        ? "\(snapshot.volumeName ?? "Encrypted Volume") (encrypted)"
+                                        : snapshot.volumeName ?? "Encrypted Volume",
                                      uuid: snapshot.volumeUUID,
                                      isMounted: snapshot.isMounted)
         // DiskArbitration's UUID is the one the probe reported, so it is
