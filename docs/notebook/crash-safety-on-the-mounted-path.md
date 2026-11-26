@@ -60,3 +60,31 @@ The pattern worth noting is that three of the four were invisible in the test
 results. Two hung instead of failing, and one crashed a process the system
 silently restarts. A suite that only checks whether the filesystem is correct
 afterwards would have called all of them green.
+
+## The "durable once synced" flake, measured again (2026-11-26)
+
+Stage 1's durability cells were recorded as failing about one run in forty, on
+a different operation each time, never reproduced on demand. The working
+guess was that `sync(2)` returns before the extension has committed:
+macOS's own man page says it "may return before the buffers are completely
+flushed", and XNU's `sync` asks each mount without waiting.
+
+That guess is wrong for this driver. A script made the race as tight as it
+can be -- create, `sync`, then `SIGSTOP` every Ext4FS process from the same
+Python process, with no `pkill` start-up in between -- and replayed each
+frozen image offline:
+
+| what was synced | rounds | lost |
+|---|---|---|
+| nothing (the control) | 5 | 5 |
+| a `mkdir` | 400 | 0 |
+| a 4 MiB file, through the page cache | 100 | 0 |
+
+So FSKit does wait for `synchronize` before `sync(2)` returns, for metadata
+and for file data still in the page cache. And the suite itself, forty runs
+back to back on the build of this date: forty green, 360 durability cells
+without a miss. Forty clean runs would still happen about a third of the time
+if the rate were really one in forty, so this does not prove the flake gone.
+What it does show is that it is not the `sync` boundary, and that it no
+longer shows up at the rate recorded. Patch 0043 was found to cause flaky
+cells here once before; this may have been the tail of the same thing.
