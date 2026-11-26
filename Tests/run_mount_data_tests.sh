@@ -778,4 +778,31 @@ else
         "no close was logged at all, so the result was not observed"
 fi
 
+echo ""
+echo "a volume this driver can only read, plugged in"
+# Quotas, project quotas and fs-verity are features this driver reads but
+# will not write, so such a volume mounts read-only -- by `mount -F`. Plugged
+# in, it did not mount at all: the probe answered FSKit "usable but limited",
+# DiskArbitration does not automount that answer, and the person got "no
+# mountable file systems" and the "not readable" dialog. This attaches the way
+# a plugged-in disk arrives, with DiskArbitration doing the mounting.
+# After the log checks above, on purpose: such a volume makes the core log
+# "unsupported features read only", which is right here and would read as a
+# warning from the ordinary workload those checks judge.
+ROIMG="$WORK/quota.img"; rm -f "$ROIMG"
+dd if=/dev/zero of="$ROIMG" bs=1048576 count=32 2>/dev/null
+if mke2fs -q -F -t ext4 -O quota "$ROIMG" >/dev/null 2>&1; then
+  out=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage "$ROIMG" 2>&1)
+  rodev=$(awk '/^\/dev\/disk/{print $1; exit}' <<<"$out")
+  if [ -n "$rodev" ] && mount | grep -q "^$rodev on .*read-only"; then
+    ok "it mounts by itself, read-only"
+  else
+    bad "it mounts by itself, read-only" "$(tail -1 <<<"$out")"
+  fi
+  [ -n "$rodev" ] && { hdiutil detach "$rodev" >/dev/null 2>&1 || hdiutil detach -force "$rodev" >/dev/null 2>&1; }
+else
+  echo "  (this mke2fs cannot make a quota volume; cell skipped)"
+fi
+rm -f "$ROIMG"
+
 finish

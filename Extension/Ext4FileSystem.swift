@@ -142,11 +142,19 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
             return .notRecognized
 
         case EXT4B_PROBE_READ_ONLY:
+            // Usable, not "usable but limited". DiskArbitration does not
+            // mount a resource whose probe said limited: plugging in a volume
+            // with quotas, project quotas or fs-verity -- or one whose
+            // descriptors the gate sends read-only -- gave "no mountable file
+            // systems" and the "not readable" dialog, while `mount -F` of the
+            // same disk worked. The limit is enforced where it always was:
+            // loadResource mounts a READ_ONLY verdict read-only whatever the
+            // media allows, and this record says why.
             Ext4Log.info("volume usable read-only: \(Self.reason(info))")
             Self.report(.degradedReadOnly, device: device.bsdName, info: info,
                         reason: Self.reason(info))
-            return .usableButLimited(name: Self.name(info),
-                                     containerID: Self.containerID(info))
+            return .usable(name: Self.name(info),
+                           containerID: Self.containerID(info))
 
         default:
             return .usable(name: Self.name(info),
@@ -222,7 +230,8 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
                     return .usable(name: name(inner, or: info), containerID: container)
                 case EXT4B_PROBE_READ_ONLY:
                     Ext4Log.info("encrypted volume usable read-only: \(reason(inner))")
-                    return .usableButLimited(name: name(inner, or: info), containerID: container)
+                    // Usable for the same reason as the plain case above.
+                    return .usable(name: name(inner, or: info), containerID: container)
                 default:
                     Ext4Log.info("declining volume inside LUKS: \(reason(inner))")
                     report(.refused, device: bridge.resource.bsdName, info: inner,

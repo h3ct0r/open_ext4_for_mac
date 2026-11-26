@@ -17,6 +17,10 @@ headings to be edited into one.
 
 ### Fixed
 
+- **A volume this driver can only read did not mount when plugged in.**
+  Volumes with quotas, project quotas or fs-verity -- which mount read-only
+  -- gave "no mountable file systems" and the "not readable" dialog; only
+  `mount -F` from a terminal worked. They mount by themselves, read-only.
 - Moving a directory into another directory corrupted the volume when that
   directory was not htree-indexed -- the usual case for one Linux made:
   its ".." was rewritten without its block's metadata checksum, so e2fsck

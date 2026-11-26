@@ -64,9 +64,15 @@ sequenceDiagram
     X->>X: ext4b_probe: parse the superblock, apply the feature table
     alt not ext, not LUKS
         X-->>fskitd: notRecognized (and the resource is released)
-    else refused / read-only / locked
+    else refused
         X->>App: VolumeEvent written to the extension's container
-        X-->>fskitd: notRecognized, or usableButLimited
+        X-->>fskitd: notRecognized
+    else read-only
+        X->>App: VolumeEvent written to the extension's container
+        X-->>fskitd: usable(name, containerID), and loadResource mounts it read-only
+    else locked
+        X->>App: VolumeEvent written to the extension's container
+        X-->>fskitd: usable(container name), and loadResource declines it until a key is stored
     else usable
         X-->>fskitd: usable(name, containerID)
     end
