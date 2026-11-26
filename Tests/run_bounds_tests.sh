@@ -650,6 +650,26 @@ else
   bad "hostile fixture 0031 unpacks"
 fi
 
+# And a block number of zero from somewhere other than the allocator: the
+# directory's next block already mapped, to physical block 0 (fixture 0032).
+# That was an assert, and the driver aborted on the create that filled the
+# first block.
+if hostile_img 0032 "$ALIMG"; then
+  for i in $(seq 1 60); do echo "create /name-with-some-length-$i"; done > "$WORK/fill-root.txt"
+  EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$ALIMG" script "$WORK/fill-root.txt" > "$WORK/fill-root.out" 2>&1; rc=$?
+  if [ "$rc" -ge 128 ]; then
+    bad "an extent that maps the next directory block to block 0 is an error, not an abort" \
+        "rc=$rc: $(grep -m1 assertion "$WORK/fill-root.out")"
+  elif grep -q 'I/O error' "$WORK/fill-root.out" && grep -q '^script: 60 command' "$WORK/fill-root.out"; then
+    ok "an extent that maps the next directory block to block 0 is an error, not an abort"
+  else
+    bad "an extent that maps the next directory block to block 0 is an error, not an abort" \
+        "rc=$rc and no I/O error: the cell did not reach the mapped block"
+  fi
+else
+  bad "hostile fixture 0032 unpacks"
+fi
+
 # --- two xattrs on one inode list cleanly -------------------------------------
 echo
 echo "two extended attributes on one inode"

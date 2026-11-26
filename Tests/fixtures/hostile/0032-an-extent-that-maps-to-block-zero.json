@@ -1,0 +1,22 @@
+{
+  "id": "0032",
+  "slug": "an-extent-that-maps-to-block-zero",
+  "found_by": "following 0028 (2026-11-25): its assertion was on a block number of zero, and the allocator is not the only place one comes from.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 128 -O ^64bit -E lazy_itable_init=0,lazy_journal_init=0 on 4 MiB (journal, metadata_csum, flex_bg), one file /f written with debugfs; e2fsck clean",
+  "edits": [
+    {
+      "what": "the root directory's extent header, in the inode: eh_entries",
+      "from": 1,
+      "to": 2
+    },
+    {
+      "what": "a second extent appended after the first",
+      "to": "{ee_block 1, ee_len 1, ee_start 0}",
+      "note": "i_size still says one block, so the extent maps the block just past the directory's end -- to block 0. Inode checksum re-stamped."
+    }
+  ],
+  "symptom": "The root holds names until its one block is full; the create that needs a second block asks to append logical block 1, finds it already mapped, and is handed physical block 0. 'lwext4 assertion failed at ext4_fs.c:1881', SIGABRT -- the same line as 0028, with every gate passed and a healthy bitmap.",
+  "fixed_by": "lwext4 0090 (docs/lwext4-changes.md) -- a mapping that answers block 0 for an append is EIO, in both append forms, and ext4_extent_get_blocks no longer returns EOK without a block",
+  "reproduce": "for i in $(seq 60); do echo \"create /name-with-some-length-$i\"; done > s.txt; EXT4DUMP_SCRIPT_CONTINUE=1 build/bin/ext4dump <img> script s.txt   # rc 134 without 0090; with it the creates past the first block fail 'I/O error' and the script ends",
+  "note_on_detection": "run_bounds_tests.sh, under any build. The hostile suite's own write script makes three names and never fills the block."
+}

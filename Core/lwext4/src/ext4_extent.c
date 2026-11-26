@@ -2427,8 +2427,13 @@ int ext4_extent_get_blocks(struct ext4_inode_ref *inode_ref, ext4_lblk_t iblock,
 	/* allocate new block */
 	goal = ext4_ext_find_goal(inode_ref, path, iblock);
 	newblock = ext4_new_meta_blocks(inode_ref, goal, 0, &allocated, &err);
-	if (!newblock)
+	if (!newblock) {
+		/* No block and no error is still no block: the caller reads
+		 * EOK as "result is valid". */
+		if (err == EOK)
+			err = EIO;
 		goto out2;
+	}
 
 	/* try to insert new extent into found leaf and return */
 	newex.first_block = to_le32(iblock);

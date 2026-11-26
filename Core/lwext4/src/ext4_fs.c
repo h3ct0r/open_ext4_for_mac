@@ -1842,8 +1842,11 @@ int ext4_fs_append_inode_dblk_range(struct ext4_inode_ref *inode_ref,
 		if (got == 0)
 			got = 1;
 
+		/* See ext4_fs_append_inode_dblk below: block 0 back from the
+		 * mapping is the medium's doing, not a broken invariant. */
+		if (current_fsblk == 0)
+			return EIO;
 		*fblock = current_fsblk;
-		ext4_assert(*fblock);
 
 		ext4_inode_set_size(inode_ref->inode,
 				    inode_size + (uint64_t)got * block_size);
@@ -1877,8 +1880,19 @@ int ext4_fs_append_inode_dblk(struct ext4_inode_ref *inode_ref,
 		if (rc != EOK)
 			return rc;
 
+		/*
+		 * Block 0 is the hole marker and never a block to append.
+		 * This was an assert, on a number that comes off the medium:
+		 * the block past the inode's size can already be mapped by an
+		 * extent the size does not cover, and an extent whose
+		 * physical start is 0 -- three bytes on the medium -- maps it
+		 * to block 0. The create that needed the directory's next
+		 * block then aborted the driver. Corruption is an error to
+		 * return, as it is everywhere else in this file.
+		 */
+		if (current_fsblk == 0)
+			return EIO;
 		*fblock = current_fsblk;
-		ext4_assert(*fblock);
 
 		ext4_inode_set_size(inode_ref->inode, inode_size + block_size);
 		inode_ref->dirty = true;
