@@ -143,7 +143,7 @@ known = set(re.findall(r'^\| `(\d{4})-', ledger, re.M))
 cite = re.compile(r'(?:\bpatch(?:es)?|\blwext4(?: change)?|Lwext4-Change:|patches/lwext4/)\s+?(\d{4})(?:\s*[-/\u2013]\s*(\d{4}))?\b'
                   r'|patches/lwext4/(\d{4})')
 where = ['Core/shim', 'Core/crypto', 'Core/lwext4/src', 'Core/lwext4/include', 'tools',
-         'Tests', 'scripts', 'docs', 'App', 'Extension', 'Shared', 'Makefile',
+         'Tests', 'scripts', 'docs', 'App', 'Extension', 'Shared', 'Makefile', 'mk',
          'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md']
 unknown = 0
 def scan(path):
@@ -268,7 +268,8 @@ n=$(check_notices "$ROOT" "$WORK/notices-short.md" | sed -n 's/^missing: //p')
 echo ""
 echo "make help"
 echo ""
-documented=$(grep -cE '^[a-zA-Z0-9_-]+:.*  ## ' "$ROOT/Makefile")
+# The Makefile and the parts it includes from mk/.
+documented=$(cat "$ROOT/Makefile" "$ROOT"/mk/*.mk | grep -cE '^[a-zA-Z0-9_-]+:.*  ## ')
 listed=$(make -s -C "$ROOT" help 2>/dev/null | grep -cE '^  [a-zA-Z0-9_-]+ ')
 [ "$documented" -gt 0 ] && [ "$documented" = "$listed" ] \
   && ok "make help lists every documented target ($listed)" \

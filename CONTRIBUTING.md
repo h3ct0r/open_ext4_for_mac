@@ -44,7 +44,7 @@ and approved.
 
 ## Adding a suite
 
-A `.PHONY` entry and a `test-<name>: tools` target in the Makefile, a `stage`
+A `.PHONY` entry (`mk/core.mk`) and a `test-<name>: tools` target (`mk/tests.mk`), a `stage`
 line in `scripts/run_full_validation.sh` (and `scripts/ci_offline.sh` if it
 needs no extension), exit 77 for "cannot run here". Nothing under `build/`
 survives a validation round; durable state goes in `.fuzz/` or `.soak/`.

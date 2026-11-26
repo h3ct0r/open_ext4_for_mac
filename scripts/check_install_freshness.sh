@@ -56,7 +56,7 @@ running_note() {
 #
 # Conservative on purpose: a dirty stamp was built from edits that no commit
 # records and cannot be compared to anything, so it falls through.
-APPEX_SOURCES="Extension Core Shared App patches Makefile scripts/sign.sh"
+APPEX_SOURCES="Extension Core Shared App patches Makefile mk scripts/sign.sh"
 stamped=$(buildid "$INSTALLED" || echo unstamped)
 head=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null)
 if [ -n "$head" ] && [ "$stamped" != "unstamped" ]; then
