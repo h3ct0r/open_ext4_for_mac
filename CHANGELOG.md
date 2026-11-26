@@ -26,6 +26,9 @@ headings to be edited into one.
 
 ### Fixed
 
+- A folder moved to another folder while the disk failed a read could end
+  up in both. The move now reads what it needs before changing anything,
+  and puts back what it had changed if a later step fails.
 - **A volume this driver can only read did not mount when plugged in.**
   Volumes with quotas, project quotas or fs-verity -- which mount read-only
   -- gave "no mountable file systems" and the "not readable" dialog; only

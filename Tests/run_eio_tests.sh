@@ -360,4 +360,50 @@ else
       "rc=0 with $(wc -c < "$WORK/partial.out" | tr -d ' ') of 20000 bytes"
 fi
 
+# ------------------------------------------------- a rename that meets EIO --
+echo ""
+note "a batched directory move that meets EIO is all or nothing"
+# Moving a directory to another parent adds its new name, then repoints its
+# "..", which is the first time the directory's own block is read. An EIO on
+# that read returned with the new name in place, and under batching -- the
+# mounted driver's normal state, `script` here -- the failure is committed,
+# not rolled back: the directory under both parents, ".." in the old one,
+# and e2fsck "entry '..' in ... has link count" errors. Swept over every read
+# the batch makes, because which ordinal is that block depends on the layout.
+eio_move_sweep() {  # eio_move_sweep <label> <mke2fs features> <entries> <over-existing 0|1>
+  local label="$1" feats="$2" entries="$3" over="$4"
+  local base="$WORK/move-$label.img" t="$WORK/move-t.img" n fired=0 half=0 dirty=0 first=""
+  rm -f "$base"; dd if=/dev/zero of="$base" bs=1048576 count=16 2>/dev/null
+  mke2fs -q -F -t ext4 -O "$feats" "$base" >/dev/null 2>&1 || { note "  (cannot make $label; skipped)"; return; }
+  { echo "mkdir /a"; echo "mkdir /b"; echo "mkdir /a/sub"
+    for i in $(seq 1 "$entries"); do echo "create /a/sub/entry-with-a-longish-name-$i"; done
+    [ "$over" = 1 ] && echo "mkdir /b/sub"; } | "$DUMP" "$base" script - >/dev/null 2>&1
+  printf 'create /before\nmv /a/sub /b/sub\ncreate /after\n' > "$WORK/move.txt"
+  for n in $(seq 1 60); do
+    cp "$base" "$t"
+    out=$(EXT4DUMP_EIO_READ_AT=$n EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$t" script "$WORK/move.txt" 2>&1)
+    grep -q '^EIO-INJECT read' <<<"$out" || continue
+    fired=$((fired + 1))
+    local l under_a under_b
+    l=$("$DUMP" "$t" ls / 2>/dev/null)
+    under_a=$(grep -c " /a/sub/entry-with-a-longish-name-1$" <<<"$l")
+    under_b=$(grep -c " /b/sub/entry-with-a-longish-name-1$" <<<"$l")
+    if [ $(( under_a + under_b )) -ne 1 ]; then half=$((half + 1)); first=${first:-"read $n: under /a $under_a, under /b $under_b"}; fi
+    # After the next mount, which settles anything left on the orphan list
+    # (a replaced directory whose block could not be freed, below).
+    "$DUMP" "$t" mkdir /the-next-mount >/dev/null 2>&1
+    e2fsck -fn "$t" >/dev/null 2>&1 || { dirty=$((dirty + 1)); first=${first:-"read $n: e2fsck"}; }
+  done
+  if [ "$fired" -eq 0 ]; then
+    bad "$label: the sweep reached the move" "no injected read fired"
+  elif [ "$half" -eq 0 ] && [ "$dirty" -eq 0 ]; then
+    ok "$label: an EIO at any of $fired reads leaves the directory in exactly one place, e2fsck clean after a mount"
+  else
+    bad "$label: an EIO at any read leaves the directory in exactly one place, e2fsck clean" \
+        "$half half-moved, $dirty dirty of $fired; first: $first"
+  fi
+}
+eio_move_sweep linear   "^dir_index" 3   0
+eio_move_sweep htree    "dir_index"  120 0
+
 finish

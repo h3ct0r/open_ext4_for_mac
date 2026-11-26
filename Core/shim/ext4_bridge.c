@@ -3074,6 +3074,28 @@ static int type_to_filetype(ext4b_item_type t)
     }
 }
 
+/* Point a directory's ".." at `parent_ino`: the entry in its first block, or
+ * the htree root's copy of it. */
+static int repoint_dotdot(struct ext4_inode_ref *child, uint32_t parent_ino)
+{
+    if (!ext4_inode_has_flag(child->inode, EXT4_INODE_FLAG_INDEX)) {
+        struct ext4_dir_search_result res;
+        int r = ext4_dir_find_entry(&res, child, "..", 2);
+        if (r != EOK)
+            return EIO;
+        ext4_dir_en_set_inode(res.dentry, parent_ino);
+        /* The block carries a metadata_csum tail: it covers "..". */
+        ext4_dir_set_csum(child, (struct ext4_dir_en *)res.block.data);
+        ext4_trans_set_block_dirty(res.block.buf);
+        return ext4_dir_destroy_result(child, &res);
+    }
+#if CONFIG_DIR_INDEX_ENABLE
+    return ext4_dir_dx_reset_parent_inode(child, parent_ino);
+#else
+    return EIO;
+#endif
+}
+
 /*
  * Port of lwext4's static ext4_link(). Adds `child` to `parent` under `name`,
  * creating the "." and ".." entries (or the HTree index) for a new directory
@@ -3143,24 +3165,16 @@ static int link_child(struct ext4_fs *fs,
      * did not, so every such rename added a link to the parent that nothing
      * accounted for ("Inode 2 ref count is 6, should be 5"). */
     if (is_dir && reparent) {
-        if (!ext4_inode_has_flag(child->inode, EXT4_INODE_FLAG_INDEX)) {
-            struct ext4_dir_search_result res;
-            r = ext4_dir_find_entry(&res, child, "..", 2);
-            if (r != EOK)
-                return EIO;
-            ext4_dir_en_set_inode(res.dentry, parent->index);
-            /* The block carries a metadata_csum tail: it covers "..". */
-            ext4_dir_set_csum(child, (struct ext4_dir_en *)res.block.data);
-            ext4_trans_set_block_dirty(res.block.buf);
-            r = ext4_dir_destroy_result(child, &res);
-            if (r != EOK)
-                return r;
-        } else {
-#if CONFIG_DIR_INDEX_ENABLE
-            r = ext4_dir_dx_reset_parent_inode(child, parent->index);
-            if (r != EOK)
-                return r;
-#endif
+        /* The name is in the new parent already. If ".." cannot be repointed,
+         * take it back out before saying so: under batching the caller's
+         * failure is committed, not rolled back, and a directory left with a
+         * name in both parents and ".." in the old one is what e2fsck found
+         * after an EIO here. ext4b_rename_ex reads this block before it
+         * changes anything, so this is the second line, not the first. */
+        r = repoint_dotdot(child, parent->index);
+        if (r != EOK) {
+            ext4_dir_remove_entry(parent, name, name_len);
+            return r;
         }
         ext4_fs_inode_links_count_inc(parent);
         parent->dirty = true;
@@ -4170,6 +4184,21 @@ int ext4b_rename_ex(ext4b_device *dev,
         }
     }
 
+    /*
+     * Everything below that can fail on I/O is read now, before anything
+     * changes. A directory moving to another parent has its ".." repointed
+     * after its new name is added and after any target is removed, and that
+     * is the first time its own block is read: an EIO there used to come back
+     * with the new name in place -- and, under batching, committed with it --
+     * leaving the directory under both parents. dir_parent_inode reads the
+     * block into the cache, so the repoint below finds it there.
+     */
+    if (child_is_dir && dst_parent != src_parent &&
+        dir_parent_inode(fs, child_ino) == 0) {
+        r = EIO;
+        goto out;
+    }
+
     /* If something already occupies the destination, remove it first --
      * rename(2) replaces the target atomically. */
     struct ext4_dir_search_result dst_res;
@@ -4267,8 +4296,20 @@ int ext4b_rename_ex(ext4b_device *dev,
         goto out;
 
     r = ext4_dir_remove_entry(&sp, src_name, (uint32_t)src_len);
-    if (r != EOK)
+    if (r != EOK) {
+        /* The new name is in place and the old one could not be taken away:
+         * one inode under two names with one link counted, and for a
+         * directory two parents. Put it back the way it was rather than
+         * commit that. Best effort -- each step is the inverse of one that
+         * just succeeded on blocks now in the cache. */
+        ext4_dir_remove_entry(&dp, dst_name, (uint32_t)dst_len);
+        if (child_is_dir && src_parent != dst_parent) {
+            (void)repoint_dotdot(&child, src_parent);
+            ext4_fs_inode_links_count_dec(&dp);
+            dp.dirty = true;
+        }
         goto out;
+    }
 
     /* Moving a directory out of sp removes its ".." reference to sp. */
     if (ext4_inode_is_type(&fs->sb, child.inode, EXT4_INODE_MODE_DIRECTORY) &&
