@@ -257,6 +257,7 @@ stage "5. crypto primitives" "$ROOT/build/bin/cryptotest"
 
 # A device that answers EIO, aimed at paths that historically swallowed it.
 stage "5b. errors surface, not vanish" bash Tests/run_eio_tests.sh
+stage "5b2. a full volume, batched" bash Tests/run_enospc_tests.sh
 
 # A bitmap that fails its checksum: refused, and not rewritten over.
 stage "5c. checksums that act" bash Tests/run_csum_tests.sh

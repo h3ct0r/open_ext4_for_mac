@@ -184,6 +184,11 @@ test-replay-speed: tools
 test-eio: tools
 	@bash Tests/run_eio_tests.sh
 
+# Every operation, batched, on a full volume: all or nothing, and e2fsck
+# clean, on ext4 with and without a journal, ext3 and ext2.
+test-enospc: tools
+	@bash Tests/run_enospc_tests.sh
+
 # A bitmap whose checksum does not verify. Corrupts one byte from outside the
 # driver, then asks both halves: was the write refused, and did the checksum
 # survive untouched. The second is the one that matters -- the old behaviour

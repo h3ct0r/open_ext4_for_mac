@@ -71,6 +71,7 @@ stage orphan         bash Tests/run_orphan_tests.sh
 stage prealloc       bash Tests/run_prealloc_tests.sh
 stage revoke         bash Tests/run_revoke_tests.sh
 stage eio            bash Tests/run_eio_tests.sh
+stage enospc         bash Tests/run_enospc_tests.sh
 stage csum           bash Tests/run_csum_tests.sh
 stage fragmentation  bash Tests/run_fragmentation_tests.sh
 
