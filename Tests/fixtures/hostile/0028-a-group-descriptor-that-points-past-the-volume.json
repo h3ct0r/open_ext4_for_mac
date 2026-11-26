@@ -1,0 +1,16 @@
+{
+  "id": "0028",
+  "slug": "a-group-descriptor-that-points-past-the-volume",
+  "found_by": "the nightly fuzzer, run 45401087634 (2026-11-24), crash-084e42c70aef8e51436164bcf59107eba3ff3147 (13,037 bytes), cut to 12,800 (a multiple of 512, which ext4dump requires; the harness ignores the tail anyway). The same shape was the nightly's most frequent crash through 11/2026: crash-0c73c0d0, -6e6f04a8, -95c7d131, -aa9ea048, -1188794a.",
+  "base": "a fuzzer mutant of the seed corpus: a 1 KiB-block volume whose superblock claims 4 blocks in one group (blocks_per_group 64, 128 inodes of 256 bytes, flex_bg) on a 12.5 KiB device",
+  "edits": [
+    {
+      "what": "not hand-made: the bytes are libFuzzer's",
+      "note": "what matters is group 0's descriptor: block bitmap at 3, inode bitmap at 2, inode table at block 11 -- seven blocks past the end of a four-block volume, and 32 blocks long"
+    }
+  ],
+  "symptom": "Every gate passed -- the superblock's own numbers are possible -- and the volume was mounted read-write. The free-space audit said 'the descriptors themselves are impossible' and the mount went on; the mkdir that followed asked the allocator for a directory block, got block 0 back, and lwext4 asserted on it: 'lwext4 assertion failed at ext4_fs.c:1881', SIGABRT, from ext4_fs_append_inode_dblk via ext4_dir_add_entry.",
+  "fixed_by": "the probe's group descriptor gate (Core/shim/ext4_bridge.c, probe_check_descriptors): each group's bitmaps and inode table must lie inside the volume -- inside the group without flex_bg -- and the inode table must fit there whole; the Linux kernel's ext4_check_descriptors rule. The verdict is UNSUPPORTED with the group, the structure and the block named.",
+  "reproduce": "EXT4_FUZZ_MODE=rw build/bin/ext4_replay <img>   # SIGABRT without the gate, refused at the probe with it",
+  "note_on_detection": "Any build: the hostile suite's harness replay and its write script both abort (rc 134) without the gate. run_bounds_tests.sh pins the verdict and its wording on hand-made volumes, and that healthy layouts still probe USABLE."
+}

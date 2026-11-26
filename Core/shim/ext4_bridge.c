@@ -648,6 +648,116 @@ static uint32_t rd32(const uint8_t *p, size_t off)
          | ((uint32_t)p[off + 3] << 24);
 }
 
+/*
+ * The group descriptor gate: where each group says its bitmaps and its inode
+ * table are.
+ *
+ * The geometry gate checks the numbers in the superblock. These are the
+ * numbers the superblock's numbers are used WITH: every inode read goes to
+ * bg_inode_table + something, every allocation reads and rewrites the block
+ * at bg_block_bitmap. A descriptor that points outside the volume, or back at
+ * the superblock, passed every check this driver had, and the volume was
+ * mounted read-write on whatever it said. Three of the nightly fuzzer's
+ * crashes in 11/2026 were that: a volume of four blocks whose only descriptor
+ * put its bitmap far past them, the allocator "finding" free blocks in
+ * whatever was read from there, and lwext4 asserting on the block number that
+ * came back (crash-084e42c7, ext4_fs.c:1881).
+ *
+ * The rules are the Linux kernel's, ext4_check_descriptors(), which runs
+ * before the kernel will mount anything, so a volume refused here is one
+ * Linux refuses too:
+ *
+ *   - each of the three lies inside the volume -- inside its own group
+ *     without flex_bg -- and the inode table fits there whole. Otherwise no
+ *     mount at all, read-only included.
+ *   - none of them sits on the superblock or the descriptor table. Reading
+ *     such a volume is harmless and the kernel allows it; writing rewrites
+ *     the superblock as a bitmap. Read-only.
+ *
+ * Read straight off the device rather than through lwext4, because this runs
+ * before there is a mount -- and the group count is the kernel's, not
+ * lwext4's: ext4_block_group_cnt() does not subtract s_first_data_block, so
+ * on a 1 KiB-block volume of n x 8192 + 1 blocks (mke2fs makes them) it
+ * counts one group more than exist, and that group's "descriptor" is zeroes.
+ *
+ * Returns 0 for a table that passes, 1 for a refusal and 2 for read-only,
+ * with the sentence in `why`. A descriptor block that cannot be read passes:
+ * the mount is about to fail on the same block and will say so better.
+ */
+static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
+                                   const ext4b_probe_info *info,
+                                   char *why, size_t why_len)
+{
+    uint32_t bs          = info->block_size;
+    uint64_t total       = info->block_count;
+    uint64_t first_data  = rd32(sb, SBF_FIRST_DATA_BLOCK);
+    uint64_t bpg         = rd32(sb, SBF_BLOCKS_PER_GROUP);
+    uint64_t ipg         = rd32(sb, SBF_INODES_PER_GROUP);
+    uint64_t inode_size  = rd16(sb, SBF_INODE_SIZE);
+    bool     flex        = (info->feature_incompat & 0x0200) != 0;
+    /* As lwext4 reads it: the stored size, never below 32, 64BIT or not. */
+    uint32_t desc_size   = rd16(sb, SBF_DESC_SIZE);
+    if (desc_size < 32)
+        desc_size = 32;
+
+    uint64_t groups      = (total - first_data + bpg - 1) / bpg;
+    uint32_t per_block   = bs / desc_size;
+    uint64_t itb         = (ipg * inode_size + bs - 1) / bs;
+    /* The superblock is at first_data, the table in the blocks after it. */
+    uint64_t table_last  = first_data + (groups + per_block - 1) / per_block;
+
+    uint8_t *blk = malloc(bs);
+    if (!blk)
+        return 0;
+
+    int verdict = 0;
+    for (uint64_t g = 0; g < groups; g++) {
+        if (g % per_block == 0 &&
+            dev->read_fn(dev->ctx, blk, (first_data + 1 + g / per_block) * bs,
+                         bs) != 0)
+            break;
+
+        const uint8_t *d = blk + (g % per_block) * desc_size;
+        uint64_t at[3] = { rd32(d, 0), rd32(d, 4), rd32(d, 8) };
+        if (desc_size > 32) {
+            at[0] |= (uint64_t)rd32(d, 0x20) << 32;
+            at[1] |= (uint64_t)rd32(d, 0x24) << 32;
+            at[2] |= (uint64_t)rd32(d, 0x28) << 32;
+        }
+        static const char *const name[3] = { "block bitmap", "inode bitmap",
+                                             "inode table" };
+
+        uint64_t lo = flex ? first_data : first_data + g * bpg;
+        uint64_t hi = (flex || g == groups - 1) ? total - 1 : lo + bpg - 1;
+
+        for (int k = 0; k < 3; k++) {
+            uint64_t span = (k == 2) ? itb : 1;
+            if (at[k] < lo || at[k] > hi || span > hi - at[k] + 1) {
+                snprintf(why, why_len,
+                         "group %llu's %s is at block %llu, outside %s "
+                         "(the group descriptors are damaged; e2fsck is the fix)",
+                         (unsigned long long)g, name[k],
+                         (unsigned long long)at[k],
+                         flex ? "the volume" : "its group");
+                free(blk);
+                return 1;
+            }
+            if (at[k] <= table_last && verdict == 0) {
+                snprintf(why, why_len,
+                         "group %llu's %s is at block %llu, on top of the "
+                         "superblock or the descriptor table "
+                         "(the group descriptors are damaged; e2fsck is the fix)",
+                         (unsigned long long)g, name[k],
+                         (unsigned long long)at[k]);
+                verdict = 2;
+            }
+        }
+    }
+
+    free(blk);
+    return verdict;
+}
+
 int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
 {
     if (!dev || !out)
@@ -676,12 +786,24 @@ int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
     out->feature_incompat  = rd32(sb, SBF_FEATURE_INCOMPAT);
     out->feature_ro_compat = rd32(sb, SBF_FEATURE_RO_COMPAT);
 
-    out->block_count  = rd32(sb, SBF_BLOCKS_COUNT_LO);
-    out->free_blocks  = rd32(sb, SBF_FREE_BLOCKS_LO);
-    if (out->feature_incompat & 0x0080) {   /* 64BIT */
-        out->block_count |= (uint64_t)rd32(sb, SBF_BLOCKS_COUNT_HI) << 32;
-        out->free_blocks |= (uint64_t)rd32(sb, SBF_FREE_BLOCKS_HI) << 32;
-    }
+    /*
+     * The high halves, whether or not 64BIT is set -- because that is how
+     * lwext4 reads them. ext4_sb_get_blocks_cnt() ORs s_blocks_count_hi in
+     * unconditionally (as the Linux kernel's ext4_blocks_count() does), so a
+     * gate that looks at the low half alone validates one number and hands
+     * lwext4 another: a 1.2 MB image whose high half said 0x7FFF passed
+     * "fits on the device" at 1,200 blocks and was then mounted read-write as
+     * a volume of 140,737,488,355,455, and the first write walked an extent
+     * path built on that (the nightly's crash-54481eaa, 2026-11-19). The
+     * same lesson as the rev-0 inode size below: the number to validate is
+     * the one lwext4 will use. A high half without 64BIT is refused by name
+     * in the geometry gate.
+     */
+    uint32_t blocks_count_hi = rd32(sb, SBF_BLOCKS_COUNT_HI);
+    out->block_count  = rd32(sb, SBF_BLOCKS_COUNT_LO) |
+                        ((uint64_t)blocks_count_hi << 32);
+    out->free_blocks  = rd32(sb, SBF_FREE_BLOCKS_LO) |
+                        ((uint64_t)rd32(sb, SBF_FREE_BLOCKS_HI) << 32);
     out->inode_count = rd32(sb, SBF_INODES_COUNT);
     out->free_inodes = rd32(sb, SBF_FREE_INODES);
 
@@ -711,6 +833,16 @@ int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
      */
     uint64_t dev_bytes = dev->iface.ph_bcnt * (uint64_t)dev->iface.ph_bsize;
     uint64_t max_blocks = out->block_size ? dev_bytes / out->block_size : 0;
+    if (blocks_count_hi != 0 && !(out->feature_incompat & 0x0080)) {
+        /* Before the size test, so the sentence names the cause: "larger
+         * than the device" is true of this volume and explains nothing. */
+        out->verdict = EXT4B_PROBE_UNSUPPORTED;
+        snprintf(out->unsupported, sizeof(out->unsupported),
+                 "superblock geometry is impossible: the block count needs "
+                 "64 bits on a volume without the 64bit feature "
+                 "(the superblock is damaged; e2fsck is the fix)");
+        return EOK;
+    }
     if (out->block_count == 0 || out->block_count > max_blocks) {
         out->verdict = EXT4B_PROBE_UNSUPPORTED;
         snprintf(out->unsupported, sizeof(out->unsupported),
@@ -944,6 +1076,22 @@ int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
                  "%s (incompat 0x%08x)",
                  r ? r->why : "unsupported incompatible features", bad_incompat);
         return EOK;
+    }
+
+    /* After the incompat gate, which has refused the layouts (meta_bg) whose
+     * descriptor table is somewhere else; before the read-only verdicts,
+     * because a table that points outside the volume is refused for reading
+     * too. */
+    switch (probe_check_descriptors(dev, sb, out, out->unsupported,
+                                    sizeof(out->unsupported))) {
+    case 1:
+        out->verdict = EXT4B_PROBE_UNSUPPORTED;
+        return EOK;
+    case 2:
+        out->verdict = EXT4B_PROBE_READ_ONLY;
+        return EOK;
+    default:
+        break;
     }
 
     uint32_t bad_ro = out->feature_ro_compat & ~(uint32_t)RO_COMPAT_SUPPORTED;

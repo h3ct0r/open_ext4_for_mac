@@ -480,6 +480,120 @@ else
   echo "  (this mke2fs cannot make the geometry; cell skipped)"
 fi
 
+# --- the block count the gate checks is the one lwext4 uses --------------------
+echo
+echo "a block count with a high half and no 64bit feature"
+# lwext4 reads s_blocks_count_hi whether or not INCOMPAT_64BIT is set, as the
+# Linux kernel does; the probe read it only with the flag, as e2fsprogs does.
+# So the gate validated one number and lwext4 mounted another -- 2 blocks
+# against eighteen quintillion on the nightly's input, hostile fixture 0029.
+# Here on a healthy volume with one field changed. Without the fix: USABLE.
+HIIMG="$WORK/blocks-hi.img"; rm -f "$HIIMG"
+dd if=/dev/zero of="$HIIMG" bs=1024 count=4096 2>/dev/null
+if mke2fs -q -F -t ext4 -b 1024 -O ^metadata_csum -O ^64bit "$HIIMG" >/dev/null 2>&1; then
+  python3 - "$HIIMG" <<'EOF'
+import sys, struct
+f = open(sys.argv[1], 'r+b'); f.seek(1024 + 0x150); f.write(struct.pack('<I', 0x7FFF)); f.close()
+EOF
+  v=$("$DUMP" "$HIIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  n=$("$DUMP" "$HIIMG" probe 2>&1 | sed -n 's/^note: *//p' | head -1)
+  case "$v:$n" in
+    UNSUPPORTED:*"64 bits"*) ok "a 32-bit volume whose block count has a high half is refused, by name" ;;
+    *) bad "a 32-bit volume whose block count has a high half is refused, by name" "verdict=$v: $n" ;;
+  esac
+else
+  echo "  (this mke2fs cannot make the geometry; cell skipped)"
+fi
+
+# --- the group descriptor gate -------------------------------------------------
+echo
+echo "group descriptors that point somewhere impossible"
+# Where each group says its bitmaps and inode table are. The superblock's own
+# numbers can all be possible while a descriptor points past the volume or back
+# at the superblock; such a volume used to mount read-write on whatever the
+# descriptor said (hostile fixture 0028). The rules are the Linux kernel's
+# ext4_check_descriptors. First, that healthy layouts still pass -- a gate that
+# refuses a good volume is worse than the bug: flex_bg and not, 1 KiB and
+# 4 KiB, several groups, and the 1 KiB volume one block past a group boundary,
+# where lwext4 counts one group more than exist.
+desc_edit() {  # desc_edit <img> <group> <field: 0 bbitmap, 4 ibitmap, 8 itable> <N | total+N | total-N>
+  python3 - "$@" <<'EOF'
+import sys, struct
+img, g, field, val = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+f = open(img, 'r+b'); f.seek(1024); sb = f.read(1024)
+bs = 1024 << struct.unpack_from('<I', sb, 0x18)[0]
+fdb = struct.unpack_from('<I', sb, 0x14)[0]
+ds = max(struct.unpack_from('<H', sb, 0xFE)[0], 32)
+new = struct.unpack_from('<I', sb, 4)[0] + int(val[5:]) if val.startswith('total') else int(val)
+f.seek((fdb + 1) * bs + g * ds + field); f.write(struct.pack('<I', new)); f.close()
+EOF
+}
+DGIMG="$WORK/desc-gate.img"
+healthy=0; shapes=0
+for shape in "-b 1024 -O ^flex_bg -g 1024 4096" "-b 1024 4096" "-b 4096 8192" \
+             "-b 1024 -O ^flex_bg 8193" "-b 1024 8193" "-b 4096 -O ^flex_bg,^64bit 40000" \
+             "-b 1024 -O 64bit,^metadata_csum 16384"; do
+  rm -f "$DGIMG"
+  # shellcheck disable=SC2086
+  mke2fs -q -F -t ext4 ${shape% *} "$DGIMG" "${shape##* }" >/dev/null 2>&1 || continue
+  shapes=$((shapes+1))
+  v=$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  if [ "$v" = "USABLE" ]; then
+    healthy=$((healthy+1))
+  else
+    echo "        mke2fs $shape: $v ($("$DUMP" "$DGIMG" probe 2>&1 | sed -n 's/^note: *//p'))"
+  fi
+done
+if [ "$shapes" -ge 5 ] && [ "$healthy" -eq "$shapes" ]; then
+  ok "healthy layouts pass the descriptor gate ($healthy of $shapes mke2fs shapes)"
+else
+  bad "healthy layouts pass the descriptor gate" "$healthy of $shapes probed USABLE"
+fi
+rm -f "$DGIMG"; dd if=/dev/zero of="$DGIMG" bs=1M count=32 2>/dev/null
+if "$DUMP" "$DGIMG" format 4 4096 GATE >/dev/null 2>&1 && \
+   [ "$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')" = "USABLE" ]; then
+  ok "and so does a volume this driver formatted"
+else
+  bad "and so does a volume this driver formatted" "$("$DUMP" "$DGIMG" probe 2>&1 | sed -n 's/^note: *//p')"
+fi
+
+rm -f "$DGIMG"; dd if=/dev/zero of="$DGIMG" bs=1024 count=4096 2>/dev/null
+if mke2fs -q -F -t ext4 -b 1024 -O ^metadata_csum -O ^64bit "$DGIMG" >/dev/null 2>&1; then
+  cp "$DGIMG" "$DGIMG.pristine"
+  desc_edit "$DGIMG" 0 8 total-2
+  v=$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  n=$("$DUMP" "$DGIMG" probe 2>&1 | sed -n 's/^note: *//p' | head -1)
+  case "$v:$n" in
+    UNSUPPORTED:*"inode table"*"outside"*) ok "an inode table that runs past the volume is refused ($n)" ;;
+    *) bad "an inode table that runs past the volume is refused" "verdict=$v: $n" ;;
+  esac
+  cp "$DGIMG.pristine" "$DGIMG"; desc_edit "$DGIMG" 0 0 total+7
+  v=$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  if [ "$v" = "UNSUPPORTED" ]; then
+    ok "a block bitmap past the end of the volume is refused"
+  else
+    bad "a block bitmap past the end of the volume is refused" "verdict=$v"
+  fi
+  # On the superblock: harmless to read, fatal to write -- the kernel allows
+  # the first and refuses the second, and so does this.
+  cp "$DGIMG.pristine" "$DGIMG"; desc_edit "$DGIMG" 0 0 1
+  v=$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  if [ "$v" = "READ_ONLY" ]; then
+    ok "a block bitmap on top of the superblock mounts read-only, never read-write"
+  else
+    bad "a block bitmap on top of the superblock mounts read-only, never read-write" "verdict=$v"
+  fi
+  out=$("$DUMP" "$DGIMG" mkdir /d 2>&1); rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -lt 128 ]; then
+    ok "and a write to it is refused (rc=$rc)"
+  else
+    bad "and a write to it is refused" "rc=$rc: $(tail -1 <<<"$out")"
+  fi
+  rm -f "$DGIMG.pristine"
+else
+  echo "  (this mke2fs cannot make the geometry; cells skipped)"
+fi
+
 # --- two xattrs on one inode list cleanly -------------------------------------
 echo
 echo "two extended attributes on one inode"

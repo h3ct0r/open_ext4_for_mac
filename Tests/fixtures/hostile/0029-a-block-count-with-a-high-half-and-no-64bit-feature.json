@@ -1,0 +1,16 @@
+{
+  "id": "0029",
+  "slug": "a-block-count-with-a-high-half-and-no-64bit-feature",
+  "found_by": "the nightly fuzzer, run 45401087634 (2026-11-24), crash-e2858b6aafb34ba46dff9550034d02c7a08d6f1e (100,659 bytes), cut to 100,352. Eleven of the seventeen artifacts the nightly kept between 11-12 and 11-25 have this property, including every slow-unit and all three stacks other than 0028's: the xattr lookup at address zero, the extent insert through a wild path pointer, and this one.",
+  "base": "a fuzzer mutant of the seed corpus: a 1 KiB-block volume without the 64bit feature (incompat 0x40) whose s_blocks_count_lo is 2",
+  "edits": [
+    {
+      "what": "not hand-made: the bytes are libFuzzer's",
+      "note": "what matters is s_blocks_count_hi (byte 0x150 of the superblock) = 0xF7D9F9A9 with INCOMPAT_64BIT clear"
+    }
+  ],
+  "symptom": "The probe read the block count the way e2fsprogs does, low half only without 64BIT: 2 blocks, fits the device, USABLE. lwext4 reads it the way the kernel does, both halves always: 17,859,372,773,933,285,378 blocks. Every later computation ran on the second number -- group counts in the billions (the 10-second 'slow units'), an inode allocator handing out inode 1, and here a truncate freeing an extent across that geometry until ext4_balloc_free_blocks asserted (ext4_balloc.c:429) 24 seconds in.",
+  "fixed_by": "the probe validates the number lwext4 will use (Core/shim/ext4_bridge.c): the block count is read with its high half unconditionally, and a high half without the 64bit feature is refused by name -- 'the block count needs 64 bits on a volume without the 64bit feature'. The Linux kernel refuses the same volume ('bad geometry: block count exceeds size of device').",
+  "reproduce": "EXT4_FUZZ_MODE=rw build/bin/ext4_replay <img>   # SIGABRT after ~25 s without the fix, refused at the probe with it",
+  "note_on_detection": "Any build: the harness replay aborts (rc 134) without the fix. run_bounds_tests.sh pins the verdict on a hand-made volume."
+}
