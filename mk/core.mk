@@ -179,7 +179,7 @@ OBJ := $(BUILD)/obj/$(CONFIG)
 LWEXT4_SRCS := $(wildcard $(LWEXT4_DIR)/src/*.c)
 LWEXT4_OBJS := $(patsubst $(LWEXT4_DIR)/src/%.c,$(OBJ)/lwext4/%.o,$(LWEXT4_SRCS))
 
-SHIM_NAMES     := ext4_bridge ext4_check
+SHIM_NAMES     := ext4_bridge ext4_probe ext4_read ext4_namespace ext4_write ext4_check
 SHIM_OBJS      := $(patsubst %,$(OBJ)/shim/%.o,$(SHIM_NAMES))
 SHIM_TEST_OBJS := $(patsubst %,$(OBJ)/shim-test/%.o,$(SHIM_NAMES))
 

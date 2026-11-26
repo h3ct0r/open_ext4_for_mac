@@ -43,7 +43,9 @@ Ext4Mac.app                          container app; macOS finds FSKit modules
     └── BlockDeviceBridge.swift      C callbacks → FSBlockDeviceResource,
         │                            with the cipher in the middle when needed
         └── libext4core.a
-            ├── ext4_bridge.c        inode-oriented C API; probe; journal policy
+            ├── shim/                the inode-oriented C API (ext4_bridge.h), in five
+            │                        parts: device and mount, probe and format, reads,
+            │                        namespace and transactions, the data write path
             ├── crypto/              AES-XTS, LUKS1/2 headers, PBKDF2, Argon2
             └── lwext4               in-tree fork; docs/lwext4-changes.md
 ```

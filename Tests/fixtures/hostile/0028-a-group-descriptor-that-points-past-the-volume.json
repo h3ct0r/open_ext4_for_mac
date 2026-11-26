@@ -10,7 +10,7 @@
     }
   ],
   "symptom": "Every gate passed -- the superblock's own numbers are possible -- and the volume was mounted read-write. The free-space audit said 'the descriptors themselves are impossible' and the mount went on; the mkdir that followed asked the allocator for a directory block, got block 0 back, and lwext4 asserted on it: 'lwext4 assertion failed at ext4_fs.c:1881', SIGABRT, from ext4_fs_append_inode_dblk via ext4_dir_add_entry.",
-  "fixed_by": "the probe's group descriptor gate (Core/shim/ext4_bridge.c, probe_check_descriptors): each group's bitmaps and inode table must lie inside the volume -- inside the group without flex_bg -- and the inode table must fit there whole; the Linux kernel's ext4_check_descriptors rule. The verdict is UNSUPPORTED with the group, the structure and the block named.",
+  "fixed_by": "the probe's group descriptor gate (Core/shim/ext4_probe.c, probe_check_descriptors): each group's bitmaps and inode table must lie inside the volume -- inside the group without flex_bg -- and the inode table must fit there whole; the Linux kernel's ext4_check_descriptors rule. The verdict is UNSUPPORTED with the group, the structure and the block named.",
   "reproduce": "EXT4_FUZZ_MODE=rw build/bin/ext4_replay <img>   # SIGABRT without the gate, refused at the probe with it",
   "note_on_detection": "Any build: the hostile suite's harness replay and its write script both abort (rc 134) without the gate. run_bounds_tests.sh pins the verdict and its wording on hand-made volumes, and that healthy layouts still probe USABLE."
 }

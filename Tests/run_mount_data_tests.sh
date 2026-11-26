@@ -126,7 +126,7 @@ partial_group() { echo $(( 32 * $(blocks_per_group "$1") + 5000 )); }
 # block, exactly a block, a few blocks, a run long enough to coalesce, and one
 # large enough to cross block groups. The --prealloc rows are the shape macOS
 # uses before every large copy, which takes a different branch again --
-# ext4_bridge.c writes into the still-unwritten extent and marks it written
+# ext4_write.c writes into the still-unwritten extent and marks it written
 # afterwards, skipping the zeroing pass. That branch had no test at all.
 #
 # The two plain tail-* rows carry the same partial-tail shape WITHOUT

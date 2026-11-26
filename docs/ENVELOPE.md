@@ -10,7 +10,7 @@ stale sentence.
 ## Feature policy
 
 The probe parses the superblock by hand, before anything is mounted, and
-decides by this table. It is data in `Core/shim/ext4_bridge.c`
+decides by this table. It is data in `Core/shim/ext4_probe.c`
 (`ext4b_feature_rules`); `ext4dump policy` prints it; the suite diffs this
 copy against that one.
 

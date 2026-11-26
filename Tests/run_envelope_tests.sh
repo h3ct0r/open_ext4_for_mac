@@ -3,7 +3,7 @@
 #
 # The feature policy -- which ext4 feature bits mount read-write, which mount
 # read-only and why, which are refused and why -- is a table in
-# Core/shim/ext4_bridge.c that the probe walks. docs/ENVELOPE.md carries the
+# Core/shim/ext4_probe.c that the probe walks. docs/ENVELOPE.md carries the
 # same table for people. Two copies of one fact drift, and a document that
 # says "supported" about a feature the code refuses is worse than no document,
 # because somebody will plug a disk in on the strength of it.
@@ -112,7 +112,7 @@ else
   bad "the format size cap in the document is the plist's" "plist says '${fmt_max:-?}'"
 fi
 
-if grep -q "1 KiB << 6 == 64 KiB" "$ROOT/Core/shim/ext4_bridge.c" && grep -qE "64 KiB" "$DOC"; then
+if grep -q "1 KiB << 6 == 64 KiB" "$ROOT/Core/shim/ext4_probe.c" && grep -qE "64 KiB" "$DOC"; then
   ok "the largest block size the probe accepts is stated (64 KiB)"
 else
   bad "the largest block size the probe accepts is stated"
