@@ -543,7 +543,8 @@ extension Ext4Volume: FSVolume.Operations {
         let srcData = try Self.nameBytes(sourceName)
         let dstData = try Self.nameBytes(destinationName)
 
-        try await executor.run { [self] in
+        let over = overItem as? Ext4Item
+        let deferred = try await executor.run { [self] () -> UInt32 in
             let dev = try device
             // The source must already exist, so resolve it to the form on
             // disk. The destination is resolved too, but only when something
@@ -553,16 +554,31 @@ extension Ext4Volume: FSVolume.Operations {
             // created exactly as asked.
             let srcData = storedNameBytes(srcData, inDirectory: src.inode, device: dev)
             let dstData = storedNameBytes(dstData, inDirectory: dst.inode, device: dev)
+            // A file being replaced while something has it open is not
+            // freed: removeItem has deferred for that case all along, and a
+            // rename over a file is the same loss of its last name. Decided
+            // here, inside the executor block, for removeItem's reason.
+            let defer_ = over.map { isOpen($0.inode) } ?? false
+            var held: UInt32 = 0
             let rc = srcData.withUnsafeBytes { s -> Int32 in
                 dstData.withUnsafeBytes { d -> Int32 in
-                    ext4b_rename(dev,
-                                 src.inode, s.baseAddress!.assumingMemoryBound(to: CChar.self), s.count,
-                                 dst.inode, d.baseAddress!.assumingMemoryBound(to: CChar.self), d.count)
+                    ext4b_rename_ex(dev,
+                                    src.inode, s.baseAddress!.assumingMemoryBound(to: CChar.self), s.count,
+                                    dst.inode, d.baseAddress!.assumingMemoryBound(to: CChar.self), d.count,
+                                    defer_, &held)
                 }
             }
             try Ext4Error.check(rc, "rename")
+            return held
+        }
+        if deferred != 0 {
+            notePendingRelease(deferred)
         }
 
+        // The moved item is reached through its new directory from here on:
+        // the parent FSKit is told about must be that one, not the folder it
+        // left.
+        (item as? Ext4Item)?.parent = dst.inode
         (item as? Ext4Item)?.invalidate()
         (overItem as? Ext4Item)?.invalidate()
         src.invalidate()

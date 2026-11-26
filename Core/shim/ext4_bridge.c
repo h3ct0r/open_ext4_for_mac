@@ -4012,6 +4012,21 @@ int ext4b_rename(ext4b_device *dev,
                  uint32_t src_parent, const char *src_name, size_t src_len,
                  uint32_t dst_parent, const char *dst_name, size_t dst_len)
 {
+    return ext4b_rename_ex(dev, src_parent, src_name, src_len,
+                           dst_parent, dst_name, dst_len, false, NULL);
+}
+
+int ext4b_rename_ex(ext4b_device *dev,
+                    uint32_t src_parent, const char *src_name, size_t src_len,
+                    uint32_t dst_parent, const char *dst_name, size_t dst_len,
+                    bool defer_release, uint32_t *out_deferred)
+{
+    if (out_deferred)
+        *out_deferred = 0;
+    /* A replaced file that joined the orphan list, and the head before it. */
+    uint32_t deferred_ino = 0;
+    uint32_t prev_head = 0;
+
     WRITE_PROLOGUE(dev, fs);
     if (src_len == 0 || dst_len == 0 || dst_len > EXT4_DIRECTORY_FILENAME_LEN)
         return EINVAL;
@@ -4141,7 +4156,23 @@ int ext4b_rename(ext4b_device *dev,
             }
 
             r = unlink_child(fs, &dp, &victim, dst_name, (uint32_t)dst_len);
-            if (r == EOK && ext4_inode_get_links_cnt(victim.inode) == 0) {
+            if (r == EOK && ext4_inode_get_links_cnt(victim.inode) == 0 &&
+                defer_release && !victim_is_dir) {
+                /*
+                 * Renamed over while something still has it open: the
+                 * ordinary atomic save, write a temporary and rename it over
+                 * the original, with the original open in another program.
+                 * Freeing the inode here left that descriptor on a freed
+                 * inode -- its reads ended, its writes leaked blocks -- and,
+                 * since the lowest free inode is the next one handed out, on
+                 * whatever file was created next. Unlink has deferred for
+                 * this case all along; so does this now, the same way: onto
+                 * the orphan list, for the caller to release at last close.
+                 */
+                prev_head = ext4_get32(&fs->sb, last_orphan);
+                orphan_set_next(&victim, prev_head);
+                deferred_ino = victim.index;
+            } else if (r == EOK && ext4_inode_get_links_cnt(victim.inode) == 0) {
                 /* Renamed over: same rule as an unlink that frees. */
                 resv_forget(dev, victim.index);
                 ext4_inode_set_del_time(victim.inode, now_seconds());
@@ -4182,6 +4213,21 @@ out:
     if (have_child) ext4_fs_put_inode_ref(&child);
     if (have_dp)    ext4_fs_put_inode_ref(&dp);
     if (have_sp)    ext4_fs_put_inode_ref(&sp);
+
+    /* Whatever happened after it, the replaced file's name is gone and the
+     * transaction carries that: the list entry goes with it, in the same
+     * transaction, or the inode is one e2fsck finds with no links and no
+     * deletion time. */
+    if (deferred_ino) {
+        if (orphan_publish_head(dev, fs, deferred_ino) != EOK) {
+            bridge_log(3, "could not record the replaced-but-open inode on "
+                          "the orphan list; a crash before it is closed would "
+                          "leak it");
+            ext4_set32(&fs->sb, last_orphan, prev_head);
+        }
+        if (out_deferred)
+            *out_deferred = deferred_ino;
+    }
     return txn_finish(dev, fs, r);
 }
 

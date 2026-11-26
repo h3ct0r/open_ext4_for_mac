@@ -1051,7 +1051,7 @@ static bool is_write_cmd(const char *c)
                                "mkdir", "create", "write", "append", "put", "interleave", "rm",
                                "mv", "ln", "symlink", "truncate", "chmod",
                                "chown", "utimes", "setxattr", "rmxattr", "script",
-                               "format", "label", "rm-open", "rm-cycle",
+                               "format", "label", "rm-open", "rm-cycle", "mv-open",
                                "release", NULL };
     for (int i = 0; w[i]; i++)
         if (strcmp(c, w[i]) == 0) return true;
@@ -1401,6 +1401,22 @@ static int run_write_command(ext4b_device *dev, int argc, char **argv)
         if (!sp || !dp) { rc = 1; return rc; }
         r = ext4b_rename(dev, sp, sname, slen, dp, dname, dlen);
         if (r != 0) { fprintf(stderr, "mv: %s\n", ext4b_strerror(r)); rc = 1; }
+
+    } else if (strcmp(cmd, "mv-open") == 0) {
+        /* Rename over a file while pretending something still has it open,
+         * as the mounted driver does for an atomic save over a file another
+         * program holds: the replaced inode stays allocated on the orphan
+         * list until `release`. */
+        if (argc < 5) { fprintf(stderr, "mv-open needs <src> <dst>\n"); rc = 2; return rc; }
+        const char *sname, *dname; size_t slen, dlen;
+        uint32_t sp = resolve_parent(dev, argv[3], &sname, &slen);
+        uint32_t dp = resolve_parent(dev, argv[4], &dname, &dlen);
+        if (!sp || !dp) { rc = 1; return rc; }
+        uint32_t held = 0;
+        r = ext4b_rename_ex(dev, sp, sname, slen, dp, dname, dlen, true, &held);
+        if (r != 0) { fprintf(stderr, "mv-open: %s\n", ext4b_strerror(r)); rc = 1; }
+        else printf("renamed %s over %s (replaced inode %u%s)\n", argv[3], argv[4],
+                    held, held ? ", deferred" : "");
 
     } else if (strcmp(cmd, "ln") == 0) {
         if (argc < 5) { fprintf(stderr, "ln needs <target> <name>\n"); rc = 2; return rc; }

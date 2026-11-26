@@ -873,6 +873,35 @@ else
 fi
 expect_eq "and the count stays at the limit" "65000" "$(dbg_field /docs/hello.txt Links)"
 
+# ======================================================== rename over open ==
+echo
+echo "renaming over a file that is still open"
+# The atomic save: write a temporary, rename it over the original -- while
+# another program has the original open. Unlink has kept such an inode on the
+# orphan list until its last close since the orphan work; rename freed it on
+# the spot, leaving the descriptor on a freed inode, and then on whichever
+# file was created next, since the lowest free inode is the next handed out.
+new_image ext4_4k
+op "create /orig"       create /orig && op "write /orig" write /orig "old contents" && ok "a file something has open"
+op "create /new"        create /new  && op "write /new"  write /new  "new contents" && ok "its replacement"
+held=$("$DUMP" "$IMG" stat /orig 2>/dev/null | awk '/^inode:/{print $2}')
+out=$("$DUMP" "$IMG" mv-open /new /orig 2>/dev/null)
+case "$out" in
+  *"replaced inode $held, deferred"*) ok "the replaced inode is held, not freed" ;;
+  *) bad "the replaced inode is held, not freed" "$out" ;;
+esac
+expect_eq "the name reads the new file" "new contents" "$("$DUMP" "$IMG" cat /orig 2>/dev/null)"
+expect_eq "the held inode is on the orphan list" "orphan head: $held" "$("$DUMP" "$IMG" orphans 2>/dev/null | head -1)"
+# 4 KiB blocks, counted in 512-byte units.
+expect_eq "and still has its block" "8" "$(debugfs -R "stat <$held>" "$IMG" 2>/dev/null | sed -n 's/.*Blockcount: \([0-9]*\).*/\1/p')"
+cp "$IMG" "$TMP/held.img"
+op "release held"       release "$held" && ok "releasing it at last close frees it"
+# And if the close never comes -- a crash, a pulled stick -- the next mount
+# finds it on the list and finishes the job.
+IMG="$TMP/held.img"
+op "mount after a crash" create /after && ok "a mount that finds it on the list reclaims it"
+expect_eq "the list is empty afterwards" "orphan head: 0" "$("$DUMP" "$IMG" orphans 2>/dev/null | head -1)"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

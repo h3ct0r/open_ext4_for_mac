@@ -536,6 +536,16 @@ int ext4b_rename(ext4b_device *dev,
                  uint32_t src_parent, const char *src_name, size_t src_len,
                  uint32_t dst_parent, const char *dst_name, size_t dst_len);
 
+/// The same, for a destination that may still be open. With `defer_release`,
+/// a file the rename replaces is not freed when its last name goes: it joins
+/// the orphan list exactly as ext4b_unlink_ex leaves one, its inode number is
+/// returned in `out_deferred` (0 when nothing was deferred), and the caller
+/// owes ext4b_release_inode() once the last user has gone.
+int ext4b_rename_ex(ext4b_device *dev,
+                    uint32_t src_parent, const char *src_name, size_t src_len,
+                    uint32_t dst_parent, const char *dst_name, size_t dst_len,
+                    bool defer_release, uint32_t *out_deferred);
+
 /// Write file data, allocating blocks as needed. Extends the file when the
 /// write runs past the current end.
 int ext4b_write(ext4b_device *dev,
