@@ -26,6 +26,11 @@ headings to be edited into one.
 
 ### Fixed
 
+- A disk that fails a read while a file is deleted, truncated or replaced
+  no longer loses the space. The error was dropped -- the operation said it
+  had succeeded and the blocks stayed marked in use until a repair. Now the
+  space is either freed or left on the orphan list for the next mount to
+  free, and a truncate that cannot finish says so.
 - A folder moved to another folder while the disk failed a read could end
   up in both. The move now reads what it needs before changing anything,
   and puts back what it had changed if a later step fails.

@@ -3970,7 +3970,26 @@ int ext4b_release_inode(ext4b_device *dev, uint32_t inode)
     if (r == EOK)
         r = ext4_fs_free_inode(&ref);
 
+    /* Freeing did not finish. The deletion time just written over the field
+     * that holds the list's next pointer, so the inode was left at the head
+     * with a timestamp for a successor -- cutting off every orphan behind it
+     * -- or, off the list already, marked deleted with its space still
+     * allocated. Put it back on the list as it was: still the head with its
+     * successor, or the new head. The caller keeps owing the release and the
+     * next mount's cleanup settles it if nothing else does. */
+    bool relisted = false;
+    if (r != EOK) {
+        if (is_head) {
+            orphan_set_next(&ref, next);
+        } else {
+            orphan_set_next(&ref, ext4_get32(&fs->sb, last_orphan));
+            relisted = true;
+        }
+    }
+
     ext4_fs_put_inode_ref(&ref);
+    if (relisted && orphan_publish_head(dev, fs, inode) != EOK)
+        bridge_log(3, "release: could not put the inode back on the orphan list");
 
     /* The head advance joins the same transaction as the free, which ends
      * the choose-your-failure ordering this used to need: freed-but-listed
@@ -4062,6 +4081,22 @@ int ext4b_unlink_ex(ext4b_device *dev,
             r = ext4_fs_truncate_inode(&child, 0);
             if (r == EOK)
                 r = ext4_fs_free_inode(&child);
+            if (r != EOK) {
+                /* The name is gone and the space could not be given back --
+                 * a bitmap that will not read. Under batching this is
+                 * committed either way, and what it committed was an inode
+                 * marked deleted with its blocks and its bitmap bit still
+                 * set: leaked until somebody repairs the volume. An inode
+                 * with no names and space still to free is what the orphan
+                 * list is for, so that is where it goes, and the next mount
+                 * finishes the job. The unlink itself happened. */
+                bridge_logf(3, "unlink: could not free inode %u (%s); left on "
+                               "the orphan list for the next mount",
+                            child.index, ext4b_strerror(r));
+                orphan_set_next(&child, prev_head);
+                joined_orphans = true;
+                r = EOK;
+            }
         }
     }
 
@@ -4275,12 +4310,24 @@ int ext4b_rename_ex(ext4b_device *dev,
                 orphan_set_next(&victim, prev_head);
                 deferred_ino = victim.index;
             } else if (r == EOK && ext4_inode_get_links_cnt(victim.inode) == 0) {
-                /* Renamed over: same rule as an unlink that frees. */
+                /* Renamed over: same rule as an unlink that frees, including
+                 * what happens when the freeing cannot finish -- see
+                 * ext4b_unlink_ex. The replaced file is unreachable either
+                 * way; on the orphan list it is also recoverable. */
                 resv_forget(dev, victim.index);
                 ext4_inode_set_del_time(victim.inode, now_seconds());
                 r = ext4_fs_truncate_inode(&victim, 0);
                 if (r == EOK)
                     r = ext4_fs_free_inode(&victim);
+                if (r != EOK) {
+                    bridge_logf(3, "rename: could not free the replaced inode "
+                                   "%u (%s); left on the orphan list",
+                                victim.index, ext4b_strerror(r));
+                    prev_head = ext4_get32(&fs->sb, last_orphan);
+                    orphan_set_next(&victim, prev_head);
+                    deferred_ino = victim.index;
+                    r = EOK;
+                }
             }
             ext4_fs_put_inode_ref(&victim);
             if (r != EOK)

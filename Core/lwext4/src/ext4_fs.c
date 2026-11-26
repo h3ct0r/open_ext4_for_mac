@@ -1222,8 +1222,16 @@ static int ext4_fs_release_inode_block(struct ext4_inode_ref *inode_ref,
 		if (fblock == 0)
 			return EOK;
 
+		/* Free, then unmap -- and only if the free happened. The other
+		 * order lost the only reference to a block that a failed free
+		 * (a bitmap that will not read) left marked in use: leaked, past
+		 * anything the orphan list could recover. */
+		int rc = ext4_balloc_free_block(inode_ref, fblock);
+		if (rc != EOK)
+			return rc;
 		ext4_inode_set_direct_block(inode, iblock, 0);
-		return ext4_balloc_free_block(inode_ref, fblock);
+		inode_ref->dirty = true;
+		return EOK;
 	}
 
 	/* Determine the indirection level needed to get the desired block */
@@ -1266,10 +1274,21 @@ static int ext4_fs_release_inode_block(struct ext4_inode_ref *inode_ref,
 		current_block =
 		    to_le32(((uint32_t *)block.data)[offset_in_block]);
 
-		/* Set zero if physical data block address found */
+		/* The data block's slot: free the block, then clear the slot,
+		 * as for a direct block above. */
 		if (level == 1) {
-			((uint32_t *)block.data)[offset_in_block] = to_le32(0);
-			ext4_trans_set_block_dirty(block.buf);
+			if (current_block != 0) {
+				rc = ext4_balloc_free_block(inode_ref,
+							    current_block);
+				if (rc != EOK) {
+					ext4_block_set(fs->bdev, &block);
+					return rc;
+				}
+				((uint32_t *)block.data)[offset_in_block] =
+				    to_le32(0);
+				ext4_trans_set_block_dirty(block.buf);
+			}
+			return ext4_block_set(fs->bdev, &block);
 		}
 
 		rc = ext4_block_set(fs->bdev, &block);

@@ -405,5 +405,64 @@ eio_move_sweep() {  # eio_move_sweep <label> <mke2fs features> <entries> <over-e
 }
 eio_move_sweep linear   "^dir_index" 3   0
 eio_move_sweep htree    "dir_index"  120 0
+eio_move_sweep over-dir "^dir_index" 3   1
+
+# ---------------------------------------- freeing that meets EIO is recoverable --
+echo ""
+note "space that cannot be freed is left recoverable, not leaked"
+# Freeing reads the block bitmap. lwext4 threw that error away -- truncate,
+# unlink and rename reported success over blocks still marked in use -- and
+# its indirect-file path cleared the pointer before the free, so a failed
+# free lost the only reference to the block. And the shim marked the inode
+# deleted before freeing, so whatever was not freed was not on the orphan
+# list either: a leak only a repair could find ("Block bitmap differences").
+# Now a free that fails stops with the block still mapped, and an inode that
+# cannot be emptied goes on the orphan list. The judge is the NEXT mount,
+# which settles the list: after it, e2fsck must find nothing.
+eio_free_sweep() {  # eio_free_sweep <gen> <op line> <label>
+  local gen="$1" what="$2" label="$3"
+  local base="$WORK/free-$gen.img" t="$WORK/free-t.img" n fired=0 dirty=0 first=""
+  if [ ! -f "$base" ]; then
+    dd if=/dev/zero of="$base" bs=1048576 count=16 2>/dev/null
+    mke2fs -q -F -t "$gen" -O ^dir_index "$base" >/dev/null 2>&1 || { note "  (cannot make $gen; skipped)"; return; }
+    head -c 300000 /dev/urandom > "$WORK/free-300k.bin"
+    printf 'mkdir /d\ncreate /f\nwrite /f hello\ncreate /big\nput /big %s\ncreate /g\nwrite /g goodbye\n' \
+      "$WORK/free-300k.bin" | "$DUMP" "$base" script - >/dev/null 2>&1
+    EXT4DUMP_KEEP_ORPHANS=1 "$DUMP" "$base" rm-open /g >/dev/null 2>&1
+  fi
+  printf 'create /before\n%s\ncreate /after\n' "$what" > "$WORK/free.txt"
+  for n in $(seq 1 60); do
+    cp "$base" "$t"
+    out=$(EXT4DUMP_KEEP_ORPHANS=1 EXT4DUMP_EIO_READ_AT=$n EXT4DUMP_SCRIPT_CONTINUE=1 \
+          "$DUMP" "$t" script "$WORK/free.txt" 2>&1)
+    grep -q '^EIO-INJECT read' <<<"$out" || continue
+    fired=$((fired + 1))
+    "$DUMP" "$t" mkdir /the-next-mount >/dev/null 2>&1
+    if ! e2fsck -fn "$t" >/dev/null 2>&1; then
+      dirty=$((dirty + 1))
+      first=${first:-"read $n: $(e2fsck -fn "$t" 2>&1 | grep -vE '^Pass|^e2fsck|Fix. no|^$|WARNING|files \(' | head -1)"}
+    fi
+  done
+  if [ "$fired" -eq 0 ]; then
+    bad "$gen $label: the sweep reached the operation" "no injected read fired"
+  elif [ "$dirty" -eq 0 ]; then
+    ok "$gen $label: an EIO at any of $fired reads, then a mount, and e2fsck finds nothing"
+  else
+    bad "$gen $label: an EIO at any read, then a mount, and e2fsck finds nothing" \
+        "$dirty of $fired dirty; first: $first"
+  fi
+}
+for gen in ext4 ext3 ext2; do
+  eio_free_sweep "$gen" "rm /f"              "rm of a file"
+  eio_free_sweep "$gen" "rm /d"              "rm of a directory"
+  eio_free_sweep "$gen" "rm /big"            "rm of a 300 KB file"
+  eio_free_sweep "$gen" "truncate /big 1000" "truncate"
+  eio_free_sweep "$gen" "mv /f /big"         "rename over a file"
+  # The deferred half of an unlink -- what the mounted driver does for every
+  # removal: the inode was put on the orphan list by rm-open, and this is
+  # the release at last close.
+  eio_free_sweep "$gen" "release $("$DUMP" "$WORK/free-$gen.img" orphans 2>/dev/null | sed -n 's/^orphan head: //p')" \
+                 "release of a removed file"
+done
 
 finish

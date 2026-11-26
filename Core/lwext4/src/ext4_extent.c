@@ -509,11 +509,17 @@ static ext4_fsblk_t ext4_new_meta_blocks(struct ext4_inode_ref *inode_ref,
 	return block;
 }
 
-static void ext4_ext_free_blocks(struct ext4_inode_ref *inode_ref,
-				 ext4_fsblk_t block, uint32_t count,
-				 uint32_t flags __unused)
+/* Returns what freeing returned. It returned nothing, and a free that could
+ * not read its bitmap -- an EIO on a failing stick -- was a truncate, an
+ * unlink or a rename that reported success and left the blocks marked used
+ * for ever ("Block bitmap differences: -1204"). The callers that free on
+ * their way out of an earlier failure still ignore it; they have an error
+ * to report already. */
+static int ext4_ext_free_blocks(struct ext4_inode_ref *inode_ref,
+				ext4_fsblk_t block, uint32_t count,
+				uint32_t flags __unused)
 {
-	ext4_balloc_free_blocks(inode_ref, block, count);
+	return ext4_balloc_free_blocks(inode_ref, block, count);
 }
 
 static uint16_t ext4_ext_space_block(struct ext4_inode_ref *inode_ref)
@@ -1174,7 +1180,7 @@ static int ext4_ext_split_node(struct ext4_inode_ref *inode_ref,
 cleanup:
 	if (ret != EOK) {
 		if (newblock)
-			ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
+			(void)ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
 
 		npath_at = depth - at;
 		while (npath_at >= 0) {
@@ -1182,7 +1188,7 @@ cleanup:
 				newblock = npath[npath_at].block.lb_id;
 				ext4_block_set(inode_ref->fs->bdev,
 					       &npath[npath_at].block);
-				ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
+				(void)ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
 				memset(&npath[npath_at].block, 0,
 				       sizeof(struct ext4_block));
 			}
@@ -1447,7 +1453,7 @@ static int ext4_ext_grow_indepth(struct ext4_inode_ref *inode_ref,
 		memset(bh.data, 0, ext4_sb_get_block_size(&inode_ref->fs->sb));
 	}
 	if (err != EOK) {
-		ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
+		(void)ext4_ext_free_blocks(inode_ref, newblock, 1, 0);
 		return err;
 	}
 
@@ -1574,7 +1580,7 @@ out:
 		while (--level >= 0 && npath) {
 			if (npath[level].block.lb_id) {
 				ext4_fsblk_t block = npath[level].block.lb_id;
-				ext4_ext_free_blocks(inode_ref, block, 1, 0);
+				(void)ext4_ext_free_blocks(inode_ref, block, 1, 0);
 				ext4_ext_drop_refs(inode_ref, npath + level, 1);
 			}
 		}
@@ -1585,9 +1591,9 @@ out:
 	return ret;
 }
 
-static void ext4_ext_remove_blocks(struct ext4_inode_ref *inode_ref,
-				   struct ext4_extent *ex, ext4_lblk_t from,
-				   ext4_lblk_t to)
+static int ext4_ext_remove_blocks(struct ext4_inode_ref *inode_ref,
+				  struct ext4_extent *ex, ext4_lblk_t from,
+				  ext4_lblk_t to)
 {
 	ext4_lblk_t len = to - from + 1;
 	ext4_lblk_t num;
@@ -1598,7 +1604,7 @@ static void ext4_ext_remove_blocks(struct ext4_inode_ref *inode_ref,
 		 "Freeing %" PRIu32 " at %" PRIu64 ", %" PRIu32 "\n", from,
 		 start, len);
 
-	ext4_ext_free_blocks(inode_ref, start, len, 0);
+	return ext4_ext_free_blocks(inode_ref, start, len, 0);
 }
 
 static int ext4_ext_remove_idx(struct ext4_inode_ref *inode_ref,
@@ -1625,7 +1631,11 @@ static int ext4_ext_remove_idx(struct ext4_inode_ref *inode_ref,
 
 	ext4_dbg(DEBUG_EXTENT, "IDX: Freeing %" PRIu32 " at %" PRIu64 ", %d\n",
 		 to_le32(path[i].index->first_block), leaf, 1);
-	ext4_ext_free_blocks(inode_ref, leaf, 1, 0);
+	/* The index entry is already gone from its node, so a failed free is a
+	 * block leaked, not one referenced twice. Finish correcting the path
+	 * either way -- stopping here would leave the parents' first_block
+	 * wrong -- and report the free's failure if nothing worse happened. */
+	int free_err = ext4_ext_free_blocks(inode_ref, leaf, 1, 0);
 
 	/*
 	 * We may need to correct the paths after the first extents/indexes in
@@ -1645,7 +1655,7 @@ static int ext4_ext_remove_idx(struct ext4_inode_ref *inode_ref,
 
 		i--;
 	}
-	return err;
+	return err != EOK ? err : free_err;
 }
 
 static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
@@ -1661,6 +1671,8 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 	int err = EOK;
 	uint16_t new_entries;
 
+	int free_err = EOK;
+
 	start_ex = ex;
 	new_entries = to_le16(eh->entries_count);
 	while (ex <= EXT_LAST_EXTENT(path[depth].header) &&
@@ -1669,6 +1681,7 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 		int unwritten;
 		ext4_lblk_t start, new_start;
 		ext4_fsblk_t newblock;
+		bool keeps_head = false, keeps_tail = false;
 		new_start = start = to_le32(ex->first_block);
 		len = ext4_ext_get_actual_len(ex);
 		newblock = ext4_ext_pblock(ex);
@@ -1682,7 +1695,7 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 			len -= from - start;
 			new_len = from - start;
 			start = from;
-			start_ex++;
+			keeps_head = true;
 		} else {
 			/*
 			 * The second case:
@@ -1695,11 +1708,27 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 				len -= new_len;
 				new_start = to + 1;
 				newblock += to + 1 - start;
-				ex2 = ex;
+				keeps_tail = true;
 			}
 		}
 
-		ext4_ext_remove_blocks(inode_ref, ex, start, start + len - 1);
+		/*
+		 * Free first, and change this extent only if that worked. A free
+		 * that fails stops the walk here with this extent as it was: the
+		 * ones before it are freed and are compacted out below as usual,
+		 * this one and the rest keep their blocks. Stopping after the
+		 * extents above had been changed in place, or carrying on as if
+		 * the free had happened, would leave the tree and the bitmap
+		 * disagreeing either way round.
+		 */
+		free_err = ext4_ext_remove_blocks(inode_ref, ex, start,
+						  start + len - 1);
+		if (free_err != EOK)
+			break;
+		if (keeps_head)
+			start_ex++;
+		if (keeps_tail)
+			ex2 = ex;
 		/*
 		 * Set the first block of the extent if it is presented.
 		 */
@@ -1753,7 +1782,7 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 	else if (depth > 0)
 		path[depth - 1].index++;
 
-	return err;
+	return err != EOK ? err : free_err;
 }
 
 /*
@@ -1844,8 +1873,10 @@ int ext4_extent_remove_space(struct ext4_inode_ref *inode_ref, ext4_lblk_t from,
 			if (leaf_to > to)
 				leaf_to = to;
 
-			ext4_ext_remove_leaf(inode_ref, path, leaf_from,
-					     leaf_to);
+			ret = ext4_ext_remove_leaf(inode_ref, path, leaf_from,
+						   leaf_to);
+			if (ret != EOK)
+				goto out;
 			ext4_ext_drop_refs(inode_ref, path + i, 0);
 			i--;
 			continue;
@@ -1881,10 +1912,12 @@ int ext4_extent_remove_space(struct ext4_inode_ref *inode_ref, ext4_lblk_t from,
 				/*
 				 * Garbage entries will finally be cleared here.
 				 */
-				if (!eh->entries_count)
+				if (!eh->entries_count) {
 					ret = ext4_ext_remove_idx(inode_ref,
 								  path, i - 1);
-				else
+					if (ret != EOK)
+						goto out;
+				} else
 					path[i - 1].index++;
 			}
 
@@ -2442,7 +2475,7 @@ int ext4_extent_get_blocks(struct ext4_inode_ref *inode_ref, ext4_lblk_t iblock,
 	err = ext4_ext_insert_extent(inode_ref, &path, &newex, 0);
 	if (err != EOK) {
 		/* free data blocks we just allocated */
-		ext4_ext_free_blocks(inode_ref, ext4_ext_pblock(&newex),
+		(void)ext4_ext_free_blocks(inode_ref, ext4_ext_pblock(&newex),
 				     to_le16(newex.block_count), 0);
 		goto out2;
 	}
@@ -2536,7 +2569,7 @@ int ext4_extent_preallocate(struct ext4_inode_ref *inode_ref,
 			err = ext4_ext_insert_extent(inode_ref, &path,
 						     &newex, 0);
 			if (err != EOK) {
-				ext4_ext_free_blocks(inode_ref, block, want,
+				(void)ext4_ext_free_blocks(inode_ref, block, want,
 						     0);
 				goto fail;
 			}
