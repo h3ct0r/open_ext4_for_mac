@@ -629,6 +629,27 @@ case "$out" in
   *) bad "a healthy volume's first new inode is still 12" "$(grep -v '^\[core' <<<"$out" | tail -1)" ;;
 esac
 
+# The block allocator, same damage one structure over: the superblock's and
+# the descriptor table's bits clear, and a mkdir wrote its directory block
+# over them (fixture 0031).
+if hostile_img 0031 "$ALIMG"; then
+  gdt_before=$(dd if="$ALIMG" bs=1024 skip=2 count=1 2>/dev/null | sha256)
+  out=$("$DUMP" "$ALIMG" mkdir /d 2>&1); rc=$?
+  if grep -q '^created inode' <<<"$out" || [ "$rc" -ge 128 ]; then
+    bad "the superblock's block, called free, is not handed out" "rc=$rc: $(grep -v '^\[core' <<<"$out" | tail -1)"
+  else
+    ok "the superblock's block, called free, is not handed out ($(grep -v '^\[core' <<<"$out" | tail -1))"
+  fi
+  gdt_after=$(dd if="$ALIMG" bs=1024 skip=2 count=1 2>/dev/null | sha256)
+  if [ "$gdt_before" = "$gdt_after" ]; then
+    ok "and the group descriptor table is byte-identical afterwards"
+  else
+    bad "and the group descriptor table is byte-identical afterwards"
+  fi
+else
+  bad "hostile fixture 0031 unpacks"
+fi
+
 # --- two xattrs on one inode list cleanly -------------------------------------
 echo
 echo "two extended attributes on one inode"

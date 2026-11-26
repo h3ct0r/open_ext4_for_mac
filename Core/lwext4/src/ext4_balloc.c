@@ -431,6 +431,44 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 	return rc;
 }
 
+/**@brief Is this block one the filesystem itself lives in?
+ *
+ * The allocator's search believes the bitmap, and a bitmap with the
+ * superblock's bit clear -- or the descriptor table's, or the group's own
+ * bitmaps or inode table -- answered with that block: a mkdir on such a volume
+ * wrote its first directory block over the group descriptors, and where the
+ * block was number 0 the caller asserted on it instead (ext4_fs.c, the
+ * nightly's most frequent crash in 11/2026). The kernel refuses the same way,
+ * in ext4_mb_mark_diskspace_used: "Allocating blocks which overlap fs
+ * metadata".
+ *
+ * Asked BEFORE the bit is set, so a refusal changes nothing on the medium --
+ * the rule a bitmap that fails its checksum already gets.
+ *
+ * @param sb   superblock
+ * @param bg   the descriptor of the group the block was found in
+ * @param addr the block the bitmap says is free
+ * @return true when handing it out would overwrite filesystem metadata */
+static bool ext4_balloc_is_fs_metadata(struct ext4_sblock *sb,
+				       struct ext4_bgroup *bg,
+				       ext4_fsblk_t addr)
+{
+	uint32_t bsize = ext4_sb_get_block_size(sb);
+	uint64_t fdb = ext4_get32(sb, first_data_block);
+	uint32_t dsc_per_blk = bsize / ext4_sb_get_desc_size(sb);
+	/* The superblock is at fdb, the descriptor table right after it. */
+	uint64_t gdt_last = fdb + ((uint64_t)ext4_block_group_cnt(sb) +
+				   dsc_per_blk - 1) / dsc_per_blk;
+	uint64_t itb = ext4_bg_get_inode_table_first_block(bg, sb);
+	uint64_t itb_cnt = ((uint64_t)ext4_get32(sb, inodes_per_group) *
+			    ext4_get16(sb, inode_size) + bsize - 1) / bsize;
+
+	return addr <= gdt_last || addr >= ext4_sb_get_blocks_cnt(sb) ||
+	       addr == ext4_bg_get_block_bitmap(bg, sb) ||
+	       addr == ext4_bg_get_inode_bitmap(bg, sb) ||
+	       (addr >= itb && addr - itb < itb_cnt);
+}
+
 int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 			    ext4_fsblk_t goal,
 			    ext4_fsblk_t *fblock)
@@ -510,6 +548,9 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 
 	/* Check if goal is free */
 	if (ext4_bmap_is_bit_clr(b.data, idx_in_bg)) {
+		if (ext4_balloc_is_fs_metadata(sb, bg,
+			ext4_fs_bg_idx_to_addr(sb, idx_in_bg, bg_id)))
+			goto metadata_found_free;
 		ext4_bmap_bit_set(b.data, idx_in_bg);
 		ext4_balloc_set_bitmap_csum(sb, bg_ref.block_group,
 					    b.data);
@@ -534,6 +575,9 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 	uint32_t tmp_idx;
 	for (tmp_idx = idx_in_bg + 1; tmp_idx < end_idx; ++tmp_idx) {
 		if (ext4_bmap_is_bit_clr(b.data, tmp_idx)) {
+			if (ext4_balloc_is_fs_metadata(sb, bg,
+				ext4_fs_bg_idx_to_addr(sb, tmp_idx, bg_id)))
+				goto metadata_found_free;
 			ext4_bmap_bit_set(b.data, tmp_idx);
 
 			ext4_balloc_set_bitmap_csum(sb, bg, b.data);
@@ -552,6 +596,9 @@ int ext4_balloc_alloc_block(struct ext4_inode_ref *inode_ref,
 	/* Find free bit in bitmap */
 	r = ext4_bmap_bit_find_clr(b.data, idx_in_bg, blk_in_bg, &rel_blk_idx);
 	if (r == EOK) {
+		if (ext4_balloc_is_fs_metadata(sb, bg,
+			ext4_fs_bg_idx_to_addr(sb, rel_blk_idx, bg_id)))
+			goto metadata_found_free;
 		ext4_bmap_bit_set(b.data, rel_blk_idx);
 		ext4_balloc_set_bitmap_csum(sb, bg_ref.block_group, b.data);
 		ext4_trans_set_block_dirty(b.buf);
@@ -628,6 +675,9 @@ goal_failed:
 		r = ext4_bmap_bit_find_clr(b.data, idx_in_bg, blk_in_bg,
 				&rel_blk_idx);
 		if (r == EOK) {
+			if (ext4_balloc_is_fs_metadata(sb, bg,
+				ext4_fs_bg_idx_to_addr(sb, rel_blk_idx, bgid)))
+				goto metadata_found_free;
 			ext4_bmap_bit_set(b.data, rel_blk_idx);
 			ext4_balloc_set_bitmap_csum(sb, bg, b.data);
 			ext4_trans_set_block_dirty(b.buf);
@@ -659,6 +709,12 @@ goal_failed:
 	}
 
 	return ENOSPC;
+
+metadata_found_free:
+	/* Nothing was changed: put back what is held and say so. */
+	ext4_block_set(inode_ref->fs->bdev, &b);
+	ext4_fs_put_block_group_ref(&bg_ref);
+	return EIO;
 
 success:
     /* Empty command - because of syntax */

@@ -1,0 +1,18 @@
+{
+  "id": "0031",
+  "slug": "a-block-bitmap-that-calls-the-superblock-free",
+  "found_by": "following 0028 (2026-11-25): its allocator handed out block 0. The same answer is available on a healthy geometry from one damaged bitmap byte.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 128 -O ^64bit -E lazy_itable_init=0,lazy_journal_init=0 on 4 MiB (journal, metadata_csum, flex_bg), one file /f written with debugfs; e2fsck clean",
+  "edits": [
+    {
+      "what": "group 0's block bitmap (block 18), byte 0",
+      "from": "0xff",
+      "to": "0xfc",
+      "note": "blocks 1 and 2 -- the superblock and the group descriptor table -- read as free. Checksums re-stamped."
+    }
+  ],
+  "symptom": "A mkdir in the root took its directory block from the allocator's goal, the first block of the group: block 1. The directory's contents went over the superblock (the unmount then wrote the in-memory superblock back over them, leaving the new directory pointing at the superblock), and a second allocation took block 2, the descriptor table: 'Block group descriptor checksum failed' on every access afterwards.",
+  "fixed_by": "lwext4 0089 (docs/lwext4-changes.md) -- before a bit is set, the block is checked against the superblock, the descriptor table, the volume's end and the group's own bitmaps and inode table; one of those found free fails the allocation EIO with nothing written, the kernel's 'Allocating blocks which overlap fs metadata'",
+  "reproduce": "build/bin/ext4dump <img> mkdir /d   # 'created inode 14' without 0089, 'mkdir: I/O error' with it and the image unchanged but for the mount's own superblock update",
+  "note_on_detection": "run_bounds_tests.sh, under any build: the mkdir is refused and the descriptor table is byte-identical afterwards."
+}
