@@ -46,12 +46,11 @@ SET_LABEL="linux oracle"
 OUT="$ROOT/build/ci-linux"
 . "$ROOT/scripts/ci_stages.sh"
 
-# The sweeps are long: 203 cut points, each a mount and an e2fsck, and the
-# reorder sweep is bigger again. 900s is the offline set's number and it is
-# not enough here.
-# Fifteen minutes. The whole set takes about four on the runner, and this was
-# forty-five: two hung stages ran into the job's own sixty-minute limit and
-# the job died before printing the summary that says which.
+# Per stage. The sweeps are the long ones -- 203 cut points, each a mount and
+# an e2fsck, and the reorder sweep is bigger -- yet the whole set took 4m17s
+# on the runner (2026-10-01). This was 2700 s, forty-five minutes, inside a
+# sixty-minute job: two hung stages ran the job out before the summary that
+# names them could print. Fifteen minutes is three times the whole set.
 STAGE_TIMEOUT="${CI_STAGE_TIMEOUT:-900}"
 
 ci_begin
