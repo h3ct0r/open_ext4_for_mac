@@ -59,10 +59,12 @@ $(BUILD)/bin/ext4_replay: tools/fuzz/replay_main.c $(FUZZ_SRCS) $(CORE_TEST_LIB)
 # -rss_limit_mb is generous because ASan's shadow accounts against it.
 #
 # Absolute paths throughout: the recipes below cd into $(FUZZ_DIR)/logs first,
-# because -jobs=N makes libFuzzer scatter fuzz-0.log..fuzz-N.log into the
-# working directory. A relative -dict= or -artifact_prefix= would then be
-# resolved from there -- the dictionary silently not loading, which reads as a
-# campaign that simply is not finding much.
+# because libFuzzer leaves its own files in the working directory (fork mode's
+# per-child logs; fuzz-N.log in the -jobs mode this used before), and they
+# belong with the campaign, not in the repo. A relative -dict= or
+# -artifact_prefix= would then be resolved from there -- the dictionary
+# silently not loading, which reads as a campaign that simply is not finding
+# much.
 #
 # Two memory limits, not one, because they mean different things.
 # -malloc_limit_mb catches a SINGLE allocation the driver was talked into by
@@ -76,7 +78,16 @@ FUZZ_ARGS  := -dict=$(CURDIR)/tools/fuzz/ext4.dict -max_len=8388608 \
               -rss_limit_mb=$(FUZZ_RSS_MB) -malloc_limit_mb=512 \
               -use_value_profile=1 -detect_leaks=0 \
               -artifact_prefix=$(CURDIR)/$(FUZZ_DIR)/crashes/ \
-              -max_total_time=$(FUZZ_TIME) -jobs=$(FUZZ_JOBS) -workers=$(FUZZ_JOBS)
+              -max_total_time=$(FUZZ_TIME) -fork=$(FUZZ_JOBS) \
+              -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1
+
+# Fork mode, not -jobs. With -jobs=N -workers=N each worker runs one job until
+# its first crash, OOM or timeout and then stops, so one finding early in a
+# night halved the rest of the campaign -- and a night that found something
+# was exactly the night worth fuzzing on. Fork mode keeps N children going for
+# the whole -max_total_time, writes every finding to -artifact_prefix, and
+# merges what the children learn back into the first corpus directory as it
+# goes. fuzz-check judges the crashes directory, as it always did.
 
 # The guard is on the runtime file, not on a version string: Homebrew's LLVM
 # moves, and what actually matters is whether libclang_rt.fuzzer_osx.a sits

@@ -27,8 +27,8 @@ on:
   workflow_dispatch:
     inputs:
       fuzz_time:
-        description: seconds of fuzzing per mode
-        default: '3600'
+        description: seconds of read-only fuzzing; read-write gets twice this
+        default: '2400'
 
 # One nightly at a time: two campaigns restoring and saving the same corpus
 # would each prune the other's cache.
@@ -50,11 +50,12 @@ env:
   FUZZ_CORPUS_BUDGET_MB: 1024
 
 jobs:
-  # An hour each way, against a corpus that has been growing since the last
-  # nightly. This is the run that finds things; ci.yml's five minutes is the
-  # run that proves the instrument still works.
+  # Two hours of fuzzing against a corpus that has been growing since the last
+  # nightly, a third of it read-only and two thirds read-write. This is the
+  # run that finds things; ci.yml's five minutes is the run that proves the
+  # instrument still works.
   long-fuzz:
-    name: an hour each way
+    name: two hours of fuzzing
     runs-on: macos-26
     # Two hours of fuzzing, two merges, the coverage replay and the cache.
     # The first run after the corpus reset merges ~90 GB and needs the room.
@@ -63,7 +64,7 @@ jobs:
       contents: read
       actions: write    # prune superseded corpus caches
     env:
-      FUZZ_TIME: ${{ inputs.fuzz_time || '3600' }}
+      FUZZ_TIME: ${{ inputs.fuzz_time || '2400' }}
     steps:
       - uses: actions/checkout@v7
 

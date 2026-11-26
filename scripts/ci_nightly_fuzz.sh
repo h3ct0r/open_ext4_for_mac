@@ -19,8 +19,9 @@
 # replayed into tomorrow's campaign. The artifact keeps it.
 #
 # Environment (the workflow sets these; the defaults are a developer Mac's):
-#   FUZZ_TIME          seconds per mode              (3600)
-#   FUZZ_JOBS          libFuzzer jobs per mode       (2)
+#   FUZZ_TIME          seconds of read-only fuzzing  (2400)
+#   FUZZ_RW_TIME       seconds of read-write fuzzing (twice FUZZ_TIME)
+#   FUZZ_JOBS          libFuzzer children per mode   (2)
 #   FUZZ_RSS_MB        per-job RSS ceiling           (make's default)
 #   FUZZ_MERGE_RSS_MB  merge RSS ceiling             (make's default)
 #   FUZZ_CORPUS_BUDGET_MB  per-mode ceiling after merging (1024)
@@ -48,7 +49,12 @@ distil() {
 }
 
 campaign() {
-    local secs="${FUZZ_TIME:-3600}" jobs="${FUZZ_JOBS:-2}"
+    # Read-write gets twice the time. It is the only mode that replays a
+    # journal, splits an htree and allocates, the only one where a bug can
+    # write -- and each input costs several times what a read-only one does,
+    # so an equal split gave it a fraction of the executions.
+    local ro="${FUZZ_TIME:-2400}" jobs="${FUZZ_JOBS:-2}"
+    local rw="${FUZZ_RW_TIME:-$(( ro * 2 ))}"
     mkdir -p .fuzz/corpus/ro .fuzz/corpus/rw .fuzz/crashes .fuzz/logs
 
     echo "::group::distil the restored corpus"
@@ -58,9 +64,10 @@ campaign() {
     # `|| true`, deliberately: libFuzzer exits non-zero for a crash, and the
     # workflow's fuzz-check step is the judge of what the crashes directory
     # holds. What must NOT be swallowed is the merge on either side.
-    local mode
+    local mode secs
     for mode in fuzz fuzz-rw; do
-        echo "::group::$mode for ${secs}s x $jobs jobs"
+        secs=$ro; [ "$mode" = fuzz-rw ] && secs=$rw
+        echo "::group::$mode for ${secs}s x $jobs children"
         make "$mode" FUZZ_TIME="$secs" FUZZ_JOBS="$jobs" \
             ${make_args[@]+"${make_args[@]}"} || true
         resources "$mode"

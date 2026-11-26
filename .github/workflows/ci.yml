@@ -269,9 +269,9 @@ jobs:
         if: env.skip != '1'
         run: bash scripts/fuzz_coverage.sh
 
-      # `make fuzz` already exits non-zero when libFuzzer reports a crash, but
-      # a crash found by one -jobs worker can leave the artifact behind while
-      # the parent still exits 0. Ask the directory -- through the same target
+      # `make fuzz` runs libFuzzer in fork mode, which carries on past a
+      # crash and exits 0 with the artifact left behind. Ask the directory --
+      # through the same target
       # the soak uses, so the two decide the same way. It distinguishes an
       # artifact with an input (a finding) from a zero-byte one (libFuzzer ran
       # out of room for the corpus, which is nothing to reproduce).
