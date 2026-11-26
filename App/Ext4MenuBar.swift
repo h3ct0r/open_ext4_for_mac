@@ -201,12 +201,15 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func runTour(then resume: @escaping () -> Void) {
         guard let button = statusItem.button else { resume(); return }
-        tourResume = resume
-        Ext4StatusItemTour.run(on: button) { [weak self] in
-            // Opening the menu nests the run loop, so it is asked for and not
-            // awaited; menuDidClose is what carries on from here.
+        Ext4StatusItemTour.run(on: button, openMenu: { [weak self] in
+            // Armed here, when the menu is about to open for the tour -- not
+            // before the callout, where a click away left it armed for the
+            // next time anybody opened the menu. Opening the menu nests the
+            // run loop, so it is asked for and not awaited; menuDidClose is
+            // what carries on from here.
+            self?.tourResume = resume
             self?.statusItem.button?.performClick(nil)
-        }
+        }, skipped: resume)
     }
 
     func menuDidClose(_ menu: NSMenu) {

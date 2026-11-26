@@ -23,9 +23,17 @@ import SwiftUI
 enum Ext4StatusItemTour {
     private static var popover: NSPopover?
 
+    /// What to do if the callout on screen is closed without its button --
+    /// the popover is transient, so a click anywhere else closes it. Set by
+    /// show(), cleared when the button is used.
+    private static var ifDismissed: (() -> Void)?
+    private static let watcher = DismissWatcher()
+
     /// Blink the icon, then offer to open the menu. `openMenu` is called when
-    /// the person asks for it.
-    static func run(on button: NSStatusBarButton, openMenu: @escaping () -> Void) {
+    /// the person asks for it; `skipped` when they click away instead.
+    static func run(on button: NSStatusBarButton,
+                    openMenu: @escaping () -> Void,
+                    skipped: @escaping () -> Void) {
         pulse(button)
         // After the blink, not during it: a callout that appears on top of the
         // thing it is pointing at hides the thing it is pointing at.
@@ -41,7 +49,7 @@ enum Ext4StatusItemTour {
                     dismiss()
                     openMenu()
                 }),
-                 on: button)
+                 on: button, ifDismissed: skipped)
         }
     }
 
@@ -61,7 +69,7 @@ enum Ext4StatusItemTour {
                 dismiss()
                 done()
             }),
-             on: button)
+             on: button, ifDismissed: done)
     }
 
     // MARK: -
@@ -94,7 +102,8 @@ enum Ext4StatusItemTour {
         blink(3)
     }
 
-    private static func show(_ view: TourCallout, on button: NSStatusBarButton) {
+    private static func show(_ view: TourCallout, on button: NSStatusBarButton,
+                             ifDismissed: @escaping () -> Void) {
         dismiss()
         // A button with no window is an icon macOS has hidden -- behind the
         // notch, or in an overflow menu. Nothing can be anchored to it, so the
@@ -112,6 +121,12 @@ enum Ext4StatusItemTour {
         }
         let popover = NSPopover()
         popover.behavior = .transient
+        // Clicking away closed the callout and the tour simply stopped there:
+        // the first callout left the menu armed to resume the wizard the next
+        // time anyone opened and closed it, and the last left the wizard
+        // waiting for a Done that could no longer be clicked.
+        Self.ifDismissed = ifDismissed
+        popover.delegate = watcher
         popover.contentViewController = NSHostingController(rootView: view)
         popover.contentSize = NSSize(width: 320, height: 190)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -119,8 +134,22 @@ enum Ext4StatusItemTour {
     }
 
     private static func dismiss() {
+        ifDismissed = nil            // a deliberate close is not a dismissal
         popover?.performClose(nil)
         popover = nil
+    }
+
+    fileprivate static func closedByItself() {
+        popover = nil
+        let then = ifDismissed
+        ifDismissed = nil
+        then?()
+    }
+}
+
+private final class DismissWatcher: NSObject, NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        MainActor.assumeIsolated { Ext4StatusItemTour.closedByItself() }
     }
 }
 
