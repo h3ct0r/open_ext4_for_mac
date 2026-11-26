@@ -24,6 +24,7 @@
  * OpenSSL as well, so agreement there is a weaker claim than on macOS and a
  * disagreement is a louder one. */
 #include "crypto_portable.h" 
+#include "ext4_crc32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,6 +336,35 @@ int main(void)
             printf("         %s\n", d);
             aes_xts_key_destroy(k);
         }
+    }
+
+    /* CRC32C, the checksum behind metadata_csum. lwext4's uses the CPU's
+     * instruction on arm64 and a table elsewhere; both must agree with the
+     * standard check value and with a bitwise reference, at every length and
+     * alignment -- a checksum that differed in the last byte of an odd-length
+     * buffer would mark every such block on the volume as damaged. */
+    {
+        printf("\ncrc32c\n");
+        uint32_t check = ext4_crc32c(0xFFFFFFFFu, "123456789", 9) ^ 0xFFFFFFFFu;
+        if (check == 0xE3069283u) ok("crc32c(\"123456789\") is the standard check value");
+        else { char d[64]; snprintf(d, sizeof d, "got 0x%08X", check); bad("crc32c check value", d); }
+
+        uint8_t buf[4096 + 16];
+        uint32_t seed = 0x12345678u;
+        for (size_t i = 0; i < sizeof buf; i++) { seed = seed * 1103515245u + 12345u; buf[i] = (uint8_t)(seed >> 16); }
+        int mismatches = 0;
+        for (uint32_t align = 0; align < 8; align++) {
+            for (uint32_t len = 0; len <= 4096; len += (len < 64 ? 1 : 61)) {
+                uint32_t ref = 0xFFFFFFFFu;
+                for (uint32_t i = 0; i < len; i++) {
+                    ref ^= buf[align + i];
+                    for (int b = 0; b < 8; b++) ref = (ref >> 1) ^ (0x82F63B78u & (0u - (ref & 1u)));
+                }
+                if (ext4_crc32c(0xFFFFFFFFu, buf + align, len) != ref) mismatches++;
+            }
+        }
+        if (mismatches == 0) ok("crc32c matches a bitwise reference at every length and alignment tried");
+        else { char d[64]; snprintf(d, sizeof d, "%d mismatches", mismatches); bad("crc32c against a bitwise reference", d); }
     }
 
     printf("\n─────────────────────────────────\n");

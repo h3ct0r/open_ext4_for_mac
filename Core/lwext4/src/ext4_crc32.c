@@ -177,9 +177,42 @@ uint32_t ext4_crc32(uint32_t crc, const void *buf, uint32_t size)
 	return crc32(crc, buf, size, crc32_tab);
 }
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#include <string.h>
+
+/* The same update as the table loop -- reflected CRC32C, no pre- or
+ * post-inversion; the callers do those -- eight bytes per instruction.
+ * metadata_csum checksums a whole bitmap block every time one bit in it
+ * changes, and blocks are allocated one at a time, so a 1 MiB write
+ * checksummed about a megabyte of bitmap: the table loop was 88% of the
+ * core's CPU on a large copy. */
+static uint32_t crc32c_hw(uint32_t crc, const uint8_t *p, uint32_t size)
+{
+	while (size && ((uintptr_t)p & 7)) {
+		crc = __crc32cb(crc, *p++);
+		size--;
+	}
+	while (size >= 8) {
+		uint64_t v;
+		memcpy(&v, p, sizeof(v));
+		crc = __crc32cd(crc, v);
+		p += 8;
+		size -= 8;
+	}
+	while (size--)
+		crc = __crc32cb(crc, *p++);
+	return crc;
+}
+#endif
+
 uint32_t ext4_crc32c(uint32_t crc, const void *buf, uint32_t size)
 {
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+	return crc32c_hw(crc, (const uint8_t *)buf, size);
+#else
 	return crc32(crc, buf, size, crc32c_tab);
+#endif
 }
 
 /**

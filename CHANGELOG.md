@@ -133,6 +133,9 @@ headings to be edited into one.
 
 ### Changed
 
+- Large copies cost the driver a twentieth of the CPU they did. Checksumming
+  the allocation bitmaps -- recomputed whole for every block allocated -- was
+  88% of it, one byte at a time; it now uses the CPU's CRC32C instruction.
 - Finder answers faster during a large copy onto an ext4 volume. Lookups,
   listings and attribute reads no longer queue behind file data already
   waiting for the core. Measured on a disk image with four writers: p99
