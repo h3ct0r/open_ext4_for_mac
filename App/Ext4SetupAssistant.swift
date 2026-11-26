@@ -292,6 +292,10 @@ final class SetupAssistantModel: ObservableObject {
     }
 
     func mountSample() async {
+        guard busy == nil else { return }
+        // Set here, synchronously: the phase callback below sets it from a
+        // Task, which leaves a click's worth of time with the button live.
+        busy = "Mounting…"
         failure = nil; message = nil
         let result = await Ext4SampleVolume.mount(reveal: true) { [weak self] phase in
             Task { @MainActor in self?.busy = phase.rawValue }
@@ -607,12 +611,20 @@ struct SetupAssistantView: View {
                     Button("Open System Settings") { model.openSettings() }
                         .buttonStyle(.borderedProminent)
                     if model.env.registered == false {
-                        Button("Quit and Reopen from Applications") {
-                            let path = "/Applications/Ext4Mac.app"
-                            if FileManager.default.fileExists(atPath: path) {
-                                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                        // Only when there is a copy to reopen, and as a NEW
+                        // instance: asking LaunchServices to open the bundle
+                        // that is already running just activates it, so this
+                        // button quit the agent and reopened nothing.
+                        if FileManager.default.fileExists(atPath: "/Applications/Ext4Mac.app") {
+                            Button("Quit and Reopen from Applications") {
+                                let config = NSWorkspace.OpenConfiguration()
+                                config.createsNewApplicationInstance = true
+                                NSWorkspace.shared.openApplication(
+                                    at: URL(fileURLWithPath: "/Applications/Ext4Mac.app"),
+                                    configuration: config) { _, _ in
+                                    DispatchQueue.main.async { NSApp.terminate(nil) }
+                                }
                             }
-                            NSApp.terminate(nil)
                         }
                     }
                 }
@@ -635,6 +647,7 @@ struct SetupAssistantView: View {
                 Text("Ext4Mac starts at login.").foregroundStyle(.secondary)
             } else {
                 Button("Start at Login") { Task { await model.enableLoginItem() } }
+                    .disabled(model.busy != nil)
                     .buttonStyle(.borderedProminent)
             }
 
@@ -671,9 +684,11 @@ struct SetupAssistantView: View {
                 Text("Installed in /Library/Filesystems/ext4.fs.").foregroundStyle(.secondary)
             case .warn:
                 Button("Update Disk Utility Support…") { Task { await model.installDiskUtility() } }
+                    .disabled(model.busy != nil)
                     .buttonStyle(.borderedProminent)
             default:
                 Button("Add to Disk Utility…") { Task { await model.installDiskUtility() } }
+                    .disabled(model.busy != nil)
                     .buttonStyle(.borderedProminent)
             }
 
@@ -689,9 +704,13 @@ struct SetupAssistantView: View {
                 Button("Back to the approval step") { model.step = .approve }
             } else if model.sample != nil {
                 Button("Eject the sample volume") { Task { await model.ejectSample() } }
+                    .disabled(model.busy != nil)
                     .buttonStyle(.borderedProminent)
             } else {
+                // Disabled while it works: a second click during the mount
+                // attached a second image, and only the last one was ejected.
                 Button("Mount the sample volume") { Task { await model.mountSample() } }
+                    .disabled(model.busy != nil)
                     .buttonStyle(.borderedProminent)
             }
 

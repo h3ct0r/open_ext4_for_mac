@@ -98,6 +98,14 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image?.isTemplate = true
         }
 
+        // Asked now, not when the menu first opens: the first open showed
+        // "ext4 extension: checking…" every time, including on the tour that
+        // says the header tells you whether the extension is enabled.
+        Task { @MainActor in
+            self.extensionState = await Ext4Setup.extensionState()
+            self.rebuildMenu()
+        }
+
         guard let session = DASessionCreate(kCFAllocatorDefault) else {
             statusItem.button?.toolTip = "could not talk to DiskArbitration"
             rebuildMenu()

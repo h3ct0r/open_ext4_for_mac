@@ -146,6 +146,16 @@ enum Ext4Events {
         if let uuid = e.uuid   { out.append("uuid:     \(uuid)") }
         if let label = e.label { out.append("label:    \(label)") }
         out.append("time:     \(DateFormatter.eventStamp.string(from: Date(timeIntervalSince1970: e.time)))")
+        // How old, said outright. A record is the LAST thing the extension had
+        // to say about a volume and nothing clears it, so one from last month
+        // prints exactly like one from a minute ago -- and a disk name is
+        // whichever disk has that name today.
+        let age = Date().timeIntervalSince1970 - e.time
+        if age > 600 {
+            let days = Int(age / 86400), hours = Int(age / 3600)
+            out.append("age:      \(days >= 2 ? "\(days) days" : hours >= 1 ? "\(hours) h" : "\(Int(age / 60)) min")"
+                       + " -- recorded then, and not necessarily about the disk plugged in now")
+        }
         out.append("kind:     \(e.kind.rawValue)")
         if let verdict = e.verdict { out.append("verdict:  \(verdict)") }
         out.append("reason:   \(e.reason)")
@@ -153,7 +163,7 @@ enum Ext4Events {
             out.append(i == 0 ? "core:     \(line)" : "          \(line)")
         }
         out.append("build:    \(e.build)")
-        if let advice = advice(for: e.kind) {
+        if let advice = advice(for: e) {
             out.append("")
             out.append(advice)
         }
@@ -164,23 +174,51 @@ enum Ext4Events {
     /// readable by this computer" is the same sentence for situations with
     /// completely different next steps.
     static func advice(for kind: VolumeEvent.Kind) -> String? {
+        advice(kind: kind, reason: "", device: "<disk>")
+    }
+
+    /// The advice was keyed on the kind alone, and the kind is not the
+    /// situation: "refused" covers a damaged superblock and a healthy volume
+    /// with a feature this driver does not have, and "read-only" covers a
+    /// write-protected card and an unreplayed journal. Telling the owner of a
+    /// healthy disk to run e2fsck is how a person comes to distrust a disk
+    /// with nothing wrong with it. The reason says which.
+    static func advice(for e: VolumeEvent) -> String? {
+        advice(kind: e.kind, reason: e.reason, device: e.device)
+    }
+
+    private static func advice(kind: VolumeEvent.Kind, reason: String, device: String) -> String? {
+        let damaged = reason.contains("e2fsck") || reason.contains("damaged")
+                   || reason.contains("impossible") || reason.contains("checksum")
+        let journal = reason.contains("journal") || reason.contains("replay")
         switch kind {
         case .locked:
             return "This volume is encrypted and locked, not broken.\n"
-                 + "  Ext4Mac unlock /dev/<disk>"
+                 + "Click the Ext4Mac icon in the menu bar and choose Unlock…, or:\n"
+                 + "  /Applications/Ext4Mac.app/Contents/MacOS/Ext4Mac unlock /dev/\(device)"
         case .keyRejected:
             return "The passphrase or key did not open the container. Another one might."
         case .refused:
-            return "This driver will not touch this volume. Run e2fsck on a Linux machine\n"
-                 + "and look at what it says before writing anything to it."
+            return damaged
+                ? "This driver will not touch this volume. Run e2fsck on a Linux machine\n"
+                  + "and look at what it says before writing anything to it."
+                : "This disk uses an ext4 feature Ext4Mac does not support, so it was left\n"
+                  + "untouched. It is not damaged; use it on Linux."
         case .replayRefused, .degradedReadOnly:
-            return "Mounted read-only, so what you see may predate the last crash.\n"
-                 + "Replaying the journal needs a read-write mount, or e2fsck on Linux."
+            return journal
+                ? "Mounted read-only, so what you see may predate the last crash.\n"
+                  + "Replaying the journal needs a read-write mount, or e2fsck on Linux."
+                : "Mounted read-only. Your files can be read and copied off; nothing can\n"
+                  + "be changed from this Mac."
         case .unformatted:
             return "Nothing recognisable here. If this disk is meant to be blank, format it;\n"
                  + "if it is not, stop and image it before doing anything else."
-        case .mountFailed, .unmountFailed:
-            return nil
+        case .mountFailed:
+            return "Unplug the disk and plug it in again. If it keeps failing, the line\n"
+                 + "above is what to report."
+        case .unmountFailed:
+            return "Something written to this disk may not have reached it. Do not unplug\n"
+                 + "yet: eject it again from Finder, then check it with e2fsck on Linux."
         }
     }
 
