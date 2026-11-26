@@ -133,6 +133,13 @@ headings to be edited into one.
 
 ### Changed
 
+- File data takes one path through the driver. Where a write lands --
+  overwrite, preallocated space, a hole, past the end -- is decided by one
+  mapping step that takes the block number, instead of four branches tied
+  together by a count derived from the file size; three bugs this year lived
+  in that coupling. Every new block on an extent file is allocated unwritten
+  and marked written only after its data is on the medium, so a write that
+  fails halfway never leaves another file's old bytes readable.
 - Large copies cost the driver a twentieth of the CPU they did. Checksumming
   the allocation bitmaps -- recomputed whole for every block allocated -- was
   88% of it, one byte at a time; it now uses the CPU's CRC32C instruction.

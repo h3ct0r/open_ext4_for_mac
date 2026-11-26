@@ -33,17 +33,6 @@
 #include <time.h>
 #include <pthread.h>
 
-/*
- * Build switch for bisecting the unwritten-extent fast path (patches
- * 0045-0046). With it set, a write into preallocated space takes the ordinary
- * route -- convert the extent, which zeroes it, then write -- instead of
- * writing into the still-unwritten extent and marking it written afterwards.
- * Slower by roughly a factor of two on the medium, and the thing to compare
- * against when a corruption suite reports a rate rather than a reproduction.
- */
-#ifndef EXT4B_NO_UNWRITTEN_FASTPATH
-#define EXT4B_NO_UNWRITTEN_FASTPATH 0
-#endif
 #include <stdatomic.h>
 
 /* One volume per extension instance (FSUnaryFileSystem), so fixed names are
@@ -4582,6 +4571,105 @@ static int resv_drain(ext4b_device *dev, struct ext4_fs *fs)
     return txn_finish(dev, fs, resv_release_all(dev, fs));
 }
 
+/*
+ * Where a write lands: one question, asked for a run of logical blocks.
+ *
+ * ext4b_write used to answer it four ways -- the unwritten fast path, a
+ * preallocated tail past i_size, a hole inside the file, an append past the
+ * end -- tied together by a block count derived from i_size and a range of
+ * "fresh" blocks. The append primitive read i_size for where to add, the
+ * fast path advanced the count without it, and three bugs in a row lived in
+ * that disagreement: a write that ran off the end of its preallocation
+ * "appended" at block 0 over data it had just written; a tail landing
+ * somewhere else entirely; a hole filled from a stale count.
+ *
+ * Here the logical block is explicit and nothing depends on i_size. The
+ * answer is the physical block, how many follow it contiguously, and what
+ * state they are in:
+ *
+ *   WMAP_WRITTEN    the file's own data: overwrite or merge in place;
+ *   WMAP_UNWRITTEN  allocated, reads as zeros: write first, mark written
+ *                   after -- preallocation, reservations, and on an extent
+ *                   file every hole and every append, which are allocated
+ *                   unwritten precisely so that they take this order;
+ *   WMAP_FRESH      just given to an indirect-mapped file (ext2, ext3),
+ *                   which has no unwritten state: whole blocks are written
+ *                   over, a partial one is composed on zeros.
+ */
+enum write_kind { WMAP_WRITTEN, WMAP_UNWRITTEN, WMAP_FRESH };
+
+struct write_map {
+    ext4_fsblk_t pblk;
+    uint32_t run;
+    enum write_kind kind;
+};
+
+static int map_for_write(struct ext4_inode_ref *ref, bool extent_mapped,
+                         uint32_t lblk, uint32_t want, struct write_map *m)
+{
+    m->pblk = 0;
+    m->run = 0;
+    m->kind = WMAP_WRITTEN;
+    if (want == 0)
+        want = 1;
+
+    if (extent_mapped) {
+        ext4_fsblk_t at = 0;
+        uint32_t n = 0;
+        bool unwr = false;
+        int r = ext4_extent_map_range(ref, lblk, want, &at, &n, &unwr);
+        if (r != EOK)
+            return r;
+        if (at == 0 || n == 0) {
+            /* A hole, inside the file or past its end -- an extent map does
+             * not tell them apart and nothing here needs it to. Back as much
+             * of it as this write covers, unwritten, then ask again. */
+            ext4_fsblk_t fb = 0;
+            uint32_t gap = 0;
+            bool u = false;
+            r = ext4_extent_probe(ref, lblk, &fb, &gap, &u);
+            if (r != EOK)
+                return r;
+            uint32_t ask = (gap == 0 || gap > want) ? want : gap;
+            uint32_t got = 0;
+            r = ext4_extent_preallocate(ref, lblk, ask, &got);
+            if (got == 0)
+                return r != EOK ? r : ENOSPC;
+            ref->dirty = true;
+            r = ext4_extent_map_range(ref, lblk, want, &at, &n, &unwr);
+            if (r != EOK)
+                return r;
+            if (at == 0 || n == 0)
+                return EIO;
+        }
+        m->pblk = at;
+        m->run = n;
+        m->kind = unwr ? WMAP_UNWRITTEN : WMAP_WRITTEN;
+        return EOK;
+    }
+
+    /* Indirect-mapped: one block at a time, which is all the map offers. */
+    ext4_fsblk_t at = 0;
+    int r = ext4_fs_get_inode_dblk_idx(ref, lblk, &at, true);
+    if (r != EOK)
+        return r;
+    if (at != 0) {
+        m->pblk = at;
+        m->run = 1;
+        return EOK;
+    }
+    r = ext4_fs_init_inode_dblk_idx(ref, lblk, &at);
+    if (r != EOK)
+        return r;
+    if (at == 0)
+        return EIO;
+    ref->dirty = true;
+    m->pblk = at;
+    m->run = 1;
+    m->kind = WMAP_FRESH;
+    return EOK;
+}
+
 int ext4b_write(ext4b_device *dev,
                 uint32_t inode,
                 uint64_t offset,
@@ -4775,9 +4863,6 @@ no_reservation:
     uint64_t run_bytes = 0;
     const uint8_t *run_src = NULL;
 
-    /* Logical blocks this call appended, [lo, hi): theirs is the only
-     * content the blocks have ever had as part of this file. */
-    uint32_t fresh_lo = 0, fresh_hi = 0;
     const bool extent_mapped =
         ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS);
 
@@ -4791,220 +4876,42 @@ no_reservation:
         if (chunk > remaining)
             chunk = (uint32_t)remaining;
 
-        ext4_fsblk_t fblk = 0;
+        /* Whole blocks this step could cover from here; 0 for a partial
+         * head or tail, which is always one block on its own. */
+        uint32_t whole = (in_off == 0) ? (uint32_t)(remaining / bsize) : 0;
 
-        /*
-         * A whole-block write into space that is already allocated but still
-         * unwritten -- which is every byte of a file macOS preallocated
-         * before copying into it.
-         *
-         * Converting an unwritten extent zeroes it first, so that a reader
-         * cannot see whatever those blocks held for their previous owner.
-         * When the caller is about to overwrite every one of those bytes,
-         * that doubles the writing: the whole range goes to the medium as
-         * zeros and then again as data. On the stick this came from, a
-         * 522 MB copy wrote 994 MB.
-         *
-         * The zeroing is not what makes it safe, though -- the ORDER is. So
-         * take the same order the kernel does: write the data while the
-         * extent is still unwritten, and mark it written only afterwards. A
-         * crash in between leaves the extent unwritten, which reads back as
-         * zeros, exposing nothing. The conversion is journalled metadata and
-         * the commit barriers behind the data write, so the medium learns
-         * the blocks are live only after it has their contents.
-         */
-        if (!EXT4B_NO_UNWRITTEN_FASTPATH && in_off == 0 && remaining >= bsize) {
-            uint32_t want = (uint32_t)(remaining / bsize);
-            uint32_t mapped = 0;
-            bool is_unwritten = false;
-            ext4_fsblk_t at = 0;
-
-            if (ext4_extent_map_range(&ref, lblk, want, &at, &mapped,
-                                      &is_unwritten) == EOK &&
-                at != 0 && mapped > 0 && is_unwritten) {
-                /* The accumulated run belongs to a different mapping and
-                 * must land before this one is issued and declared live. */
-                r = bridge_flush_run(&dev->bdev, bsize, run_first,
-                                     &run_blocks, run_src);
-                if (r != EOK)
-                    break;
-                *out_written += run_bytes;
-                run_bytes = 0;
-
-                uint32_t n = mapped * bsize;
-                r = ext4_block_writebytes(&dev->bdev,
-                                          (uint64_t)at * bsize, src, n);
-                if (r == EOK) {
-                    for (uint32_t i = 0; i < mapped; i++)
-                        ext4_bcache_update_if_cached(dev->bdev.bc, at + i, 0,
-                                                     src + (size_t)i * bsize,
-                                                     bsize);
-                }
-                run_meter_record(mapped, bsize);
-                if (r != EOK)
-                    break;
-
-                /* Only now is the range allowed to read back as data. */
-                r = ext4_extent_mark_written(&ref, lblk, mapped);
-                if (r != EOK)
-                    break;
-
-                *out_written += n;
-                src       += n;
-                pos       += n;
-                remaining -= n;
-                if (have_blocks < lblk + mapped)
-                    have_blocks = lblk + mapped;
-                continue;
-            }
-        }
-
-        /*
-         * have_blocks comes from the file SIZE, and preallocated space lives
-         * past i_size -- F_PREALLOCATE reserves blocks without growing the
-         * file. So a block that macOS reserved is invisible here, and the
-         * trailing partial block of a preallocated write was classified as
-         * past-the-end and appended instead of mapped: the tail landed
-         * somewhere else entirely and its own blocks stayed unwritten, which
-         * reads back as zeros. Whole blocks escaped this because the fast
-         * path above maps them itself; only the tail fell through.
-         *
-         * Ask the extent map before concluding a block is past the end.
-         */
-        bool     already_mapped = false;
-        bool     tail_unwritten = false;
-        /* This call is the block's first owner-visible content: allocated
-         * just now, into a hole or past the end. See the partial-block
-         * branch below for what that obliges. */
-        bool     fresh = (lblk >= fresh_lo && lblk < fresh_hi);
-        ext4_fsblk_t mapped_at  = 0;
-        if (lblk >= have_blocks &&
-            ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS)) {
-            uint32_t n_lb = 0;
-            bool     unwr = false;
-            if (ext4_extent_map_range(&ref, lblk, 1, &mapped_at, &n_lb,
-                                      &unwr) == EOK && mapped_at != 0 &&
-                n_lb > 0) {
-                already_mapped = true;
-                tail_unwritten = unwr;
-            }
-        }
-
-        if (already_mapped) {
-            /* The extent map already named the block. Not through
-             * init_inode_dblk_idx: that reports an unwritten extent as a hole
-             * and hands back 0, which the guard below turns into EIO -- so the
-             * tail was dropped and the file came back short. */
-            fblk = mapped_at;
-        } else if (lblk < have_blocks) {
-            /* Within the allocated range: map, allocating if it is a hole.
-             * A hole is found out first, because the block that fills it
-             * arrives holding whatever its last owner left. */
-            if (!fresh && extent_mapped) {
-                ext4_fsblk_t at = 0;
-                uint32_t n_lb = 0;
-                bool unwr = false;
-                if (ext4_extent_map_range(&ref, lblk, 1, &at, &n_lb,
-                                          &unwr) == EOK && at == 0)
-                    fresh = true;
-            } else if (!fresh) {
-                ext4_fsblk_t at = 0;
-                if (ext4_fs_get_inode_dblk_idx(&ref, lblk, &at, true) == EOK &&
-                    at == 0)
-                    fresh = true;
-            }
-            r = ext4_fs_init_inode_dblk_idx(&ref, lblk, &fblk);
-        } else {
-            /*
-             * Past the end.
-             *
-             * The blocks between the end and this write are a gap nobody
-             * wrote. On an extent file they stay a hole: reads give zeros,
-             * nothing is allocated, and a later write fills it through the
-             * branch above. They used to be appended one at a time and left
-             * as they came -- allocated, marked written, never zeroed -- so a
-             * write at 40 KiB into an empty file returned 40 KiB of some
-             * deleted file's contents, and a sparse write on a full volume
-             * failed for want of blocks it was never going to use. The same
-             * for an indirect-mapped file (ext2/ext3), now that a hole there
-             * can be written into (lwext4 0094).
-             */
-            if (have_blocks < lblk)
-                have_blocks = lblk;
-
-            /*
-             * The append primitive adds at the block i_size says is next,
-             * and have_blocks can be ahead of i_size: the unwritten fast
-             * path above writes into preallocated blocks and advances one
-             * without the other. A write that ran off the end of its
-             * preallocation -- an 8-block write into 4 preallocated blocks,
-             * or any Finder copy whose F_PREALLOCATE came back short on a
-             * nearly full volume -- then "appended" at logical block 0, was
-             * handed the block it had just filled, and wrote the fifth
-             * block's data over the first. The fifth stayed a hole; e2fsck
-             * called the result clean. Tell the inode where the end is
-             * before asking it to append there.
-             */
-            if ((ext4_inode_get_size(&fs->sb, ref.inode) + bsize - 1) / bsize
-                    < have_blocks)
-                ext4_inode_set_size(ref.inode, (uint64_t)have_blocks * bsize);
-
-            if (fresh_hi == 0)
-                fresh_lo = have_blocks;
-            while (have_blocks <= lblk) {
-                uint32_t appended = 0;
-                uint32_t got = 0;
-                /* At the block this write actually needs, ask for the whole
-                 * rest of it. One mapping call then covers the run: the
-                 * blocks come from one allocation, and if they were
-                 * preallocated -- which is what macOS does before a large
-                 * copy -- the unwritten extent is converted, and zeroed, in
-                 * one step instead of one command per block. Blocks being
-                 * walked over to reach a sparse offset still go one at a
-                 * time; they are holes, and nothing is written to them. */
-                uint32_t want = 1;
-                if (have_blocks == lblk) {
-                    uint64_t need = (remaining + bsize - 1) / bsize;
-                    if (need > UINT32_MAX)
-                        need = UINT32_MAX;
-                    if (need > 1)
-                        want = (uint32_t)need;
-                }
-                r = ext4_fs_append_inode_dblk_range(&ref, &fblk, &appended,
-                                                    want, &got);
-                if (r != EOK)
-                    break;
-                have_blocks += got;
-            }
-            fresh_hi = have_blocks;
-            fresh = true;
-        }
+        struct write_map m;
+        r = map_for_write(&ref, extent_mapped, lblk, whole ? whole : 1, &m);
         if (r != EOK)
             break;
 
-        if (fblk == 0) {
-            r = EIO;
-            break;
-        }
+        if (whole && m.kind == WMAP_UNWRITTEN) {
+            /*
+             * Whole blocks into space that is allocated but still unwritten:
+             * every byte of a file macOS preallocated before copying into
+             * it, every reservation a large write took ahead of itself, and
+             * -- since map_for_write allocates holes this way -- every hole
+             * and every append on an extent file.
+             *
+             * Converting an unwritten extent the usual way zeroes it first,
+             * so that a reader cannot see whatever those blocks held for
+             * their previous owner. When the caller is about to overwrite
+             * every one of those bytes, that doubles the writing: on the
+             * stick this came from, a 522 MB copy wrote 994 MB.
+             *
+             * The zeroing is not what makes it safe, though -- the ORDER is.
+             * So take the order the kernel does: write the data while the
+             * extent is still unwritten, and mark it written only
+             * afterwards. A crash in between leaves the extent unwritten,
+             * which reads back as zeros, exposing nothing. The conversion is
+             * journalled metadata and the commit comes behind the data
+             * write, so the medium learns the blocks are live only after it
+             * has their contents.
+             */
+            uint32_t n = m.run < whole ? m.run : whole;
 
-        if (in_off == 0 && chunk == bsize) {
-            /* Whole block: extend the run, or start a new one. */
-            if (run_blocks && fblk == run_first + run_blocks) {
-                run_blocks++;
-                run_bytes += chunk;
-            } else {
-                r = bridge_flush_run(&dev->bdev, bsize, run_first,
-                                     &run_blocks, run_src);
-                if (r != EOK)
-                    break;
-                *out_written += run_bytes;
-                run_bytes = chunk;
-                run_first  = fblk;
-                run_blocks = 1;
-                run_src    = src;
-            }
-        } else {
-            /* Partial block: flush what is pending, then write this one. */
+            /* The accumulated run belongs to a different mapping and must
+             * land before this one is issued and declared live. */
             r = bridge_flush_run(&dev->bdev, bsize, run_first,
                                  &run_blocks, run_src);
             if (r != EOK)
@@ -5012,61 +4919,117 @@ no_reservation:
             *out_written += run_bytes;
             run_bytes = 0;
 
-            if (tail_unwritten || fresh) {
-                /*
-                 * A block this call allocated, part-written. The rest of it
-                 * holds its previous owner's bytes, and "past i_size" does
-                 * not keep them private: the next write that extends the
-                 * file inside this block publishes them (five bytes, then
-                 * one at offset 3000, read back 2,995 bytes of a deleted
-                 * file), and Linux takes the tail of a last block to be
-                 * zero. Same composition as the unwritten case below, minus
-                 * the state change.
-                 *
-                 * Allocated but unwritten -- preallocated space. There is
-                 * nothing on the medium to merge with: an unwritten extent
-                 * reads as zeros whatever its blocks hold. So compose the
-                 * whole block, zeros plus this chunk, write it, and mark it
-                 * written only afterwards. Marking first would publish
-                 * whatever the blocks held for their previous owner, and
-                 * writing only the chunk would leave the rest of the block
-                 * holding it.
-                 */
-                uint8_t *whole = calloc(1, bsize);
-                if (!whole) {
-                    r = ENOMEM;
-                    break;
-                }
-                memcpy(whole + in_off, src, chunk);
-                r = ext4_block_writebytes(&dev->bdev,
-                                          (uint64_t)fblk * bsize, whole,
-                                          bsize);
-                if (r == EOK)
-                    ext4_bcache_update_if_cached(dev->bdev.bc, fblk, 0,
-                                                 whole, bsize);
-                free(whole);
-                if (r != EOK)
-                    break;
-                if (tail_unwritten) {
-                    r = ext4_extent_mark_written(&ref, lblk, 1);
-                    if (r != EOK)
-                        break;
-                }
-            } else {
-                r = ext4_block_writebytes(&dev->bdev,
-                                          (uint64_t)fblk * bsize + in_off,
-                                          src, chunk);
-                if (r != EOK)
-                    break;
-                ext4_bcache_update_if_cached(dev->bdev.bc, fblk, in_off, src,
-                                             chunk);
+            uint32_t bytes = n * bsize;
+            r = ext4_block_writebytes(&dev->bdev,
+                                      (uint64_t)m.pblk * bsize, src, bytes);
+            if (r == EOK) {
+                for (uint32_t i = 0; i < n; i++)
+                    ext4_bcache_update_if_cached(dev->bdev.bc, m.pblk + i, 0,
+                                                 src + (size_t)i * bsize,
+                                                 bsize);
             }
-            *out_written += chunk;
+            run_meter_record(n, bsize);
+            if (r != EOK)
+                break;
+
+            /* Only now is the range allowed to read back as data. */
+            r = ext4_extent_mark_written(&ref, lblk, n);
+            if (r != EOK)
+                break;
+
+            *out_written += bytes;
+            src       += bytes;
+            pos       += bytes;
+            remaining -= bytes;
+            continue;
         }
 
-        src        += chunk;
-        pos        += chunk;
-        remaining  -= chunk;
+        if (whole) {
+            /* Whole blocks into written space, or into blocks an
+             * indirect-mapped file was just given. Every byte is about to be
+             * replaced, so they join the run: one device command for as long
+             * as the physical blocks stay consecutive. */
+            uint32_t n = m.run < whole ? m.run : whole;
+            for (uint32_t i = 0; i < n && r == EOK; i++) {
+                ext4_fsblk_t fblk = m.pblk + i;
+                if (run_blocks && fblk == run_first + run_blocks) {
+                    run_blocks++;
+                    run_bytes += bsize;
+                } else {
+                    r = bridge_flush_run(&dev->bdev, bsize, run_first,
+                                         &run_blocks, run_src);
+                    if (r != EOK)
+                        break;
+                    *out_written += run_bytes;
+                    run_bytes  = bsize;
+                    run_first  = fblk;
+                    run_blocks = 1;
+                    run_src    = src + (size_t)i * bsize;
+                }
+            }
+            if (r != EOK)
+                break;
+            src       += (size_t)n * bsize;
+            pos       += (uint64_t)n * bsize;
+            remaining -= (size_t)n * bsize;
+            continue;
+        }
+
+        /* A partial block: flush what is pending, then write this one. */
+        r = bridge_flush_run(&dev->bdev, bsize, run_first, &run_blocks,
+                             run_src);
+        if (r != EOK)
+            break;
+        *out_written += run_bytes;
+        run_bytes = 0;
+
+        if (m.kind == WMAP_WRITTEN) {
+            /* Merged with what the block already holds, which is this
+             * file's own data. */
+            r = ext4_block_writebytes(&dev->bdev,
+                                      (uint64_t)m.pblk * bsize + in_off,
+                                      src, chunk);
+            if (r != EOK)
+                break;
+            ext4_bcache_update_if_cached(dev->bdev.bc, m.pblk, in_off, src,
+                                         chunk);
+        } else {
+            /*
+             * Unwritten, or just given to an indirect-mapped file. Either
+             * way the medium holds nothing of this file's in that block:
+             * whatever is there belongs to its previous owner, and "past
+             * i_size" does not keep it private -- the next write that
+             * extends the file inside this block would publish it (five
+             * bytes, then one at offset 3000, read back 2,995 bytes of a
+             * deleted file), and Linux takes the tail of a last block to be
+             * zero. So compose the whole block -- zeros plus this chunk --
+             * write it, and, for an unwritten extent, mark it written only
+             * afterwards: marking first would publish the old bytes.
+             */
+            uint8_t *block = calloc(1, bsize);
+            if (!block) {
+                r = ENOMEM;
+                break;
+            }
+            memcpy(block + in_off, src, chunk);
+            r = ext4_block_writebytes(&dev->bdev, (uint64_t)m.pblk * bsize,
+                                      block, bsize);
+            if (r == EOK)
+                ext4_bcache_update_if_cached(dev->bdev.bc, m.pblk, 0, block,
+                                             bsize);
+            free(block);
+            if (r != EOK)
+                break;
+            if (m.kind == WMAP_UNWRITTEN) {
+                r = ext4_extent_mark_written(&ref, lblk, 1);
+                if (r != EOK)
+                    break;
+            }
+        }
+        *out_written += chunk;
+        src       += chunk;
+        pos       += chunk;
+        remaining -= chunk;
     }
 
     /* Whatever the loop still holds. A run counts as written only once its

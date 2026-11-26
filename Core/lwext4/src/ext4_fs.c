@@ -1664,9 +1664,14 @@ int ext4_fs_init_inode_dblk_idx(struct ext4_inode_ref *inode_ref,
 	 * seeks -- was told there was no block, and the shim made that EIO.
 	 * Allocate and map it, as the append below does for the block past
 	 * the end.
+	 *
+	 * An empty file's blocks are holes too. This returned 0 for them, as
+	 * the lookup above does -- right for a lookup, which can skip reading
+	 * pointers a size of 0 says are clear, and wrong for "map, allocating",
+	 * which then promised a block and gave none. The shim's write path
+	 * maps every block by its logical number, an empty file's first block
+	 * included, and was told EIO.
 	 */
-	if (ext4_inode_get_size(&inode_ref->fs->sb, inode_ref->inode) == 0)
-		return rc;
 	{
 		ext4_fsblk_t goal, phys;
 
