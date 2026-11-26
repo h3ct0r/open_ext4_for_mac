@@ -747,6 +747,13 @@ private let packEntry: @convention(c) (UnsafeMutableRawPointer?,
     // ext4 stores "." and ".." as real directory entries, but the VFS layer
     // above FSKit synthesises them. Packing them as well makes every listing
     // show each twice.
+    //
+    // FSKit's header says the opposite -- pack both when `attributes` is nil
+    // -- so this was measured rather than argued: on 2026-11-26, a live mount
+    // of build 8f6fda3, `ls -fa` (raw readdir, nil attributes) showed "." and
+    // ".." exactly once each in the root and in a subdirectory, with neither
+    // packed here. macOS supplies them; the header's tip does not describe
+    // this kernel.
     if nameLen == 1, namePtr[0] == 0x2E { return true }                       // "."
     if nameLen == 2, namePtr[0] == 0x2E, namePtr[1] == 0x2E { return true }   // ".."
 
