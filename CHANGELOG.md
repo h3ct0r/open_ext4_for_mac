@@ -88,9 +88,21 @@ headings to be edited into one.
 - "Quit and Reopen from Applications" quit and reopened nothing; the Setup
   Assistant's buttons could be clicked twice while working, attaching the
   sample volume twice.
+- An unlocked encrypted disk whose filesystem has a label disappeared from
+  the menu after a replug, taking Forget Key with it. A failed unlock no
+  longer deletes the header it needs to try again, and `Ext4Mac forget
+  disk4` finds the disk's key.
+- Clicking away from the Setup Assistant's menu-bar tour left the menu armed
+  to jump the assistant forward the next time it was opened.
+
 
 ### Changed
 
+- `Ext4Mac <command> --help` describes that command; `Ext4Mac status` exits
+  0 only when the extension is enabled; a wrong command line exits 2 for
+  every command. `Ext4Mac setup` run from Terminal opens the assistant in
+  its own menu-bar agent instead of turning the terminal into one, and
+  `unlock` says how to mount the disk it just unlocked.
 - A wrong passphrase offers Try Again. While the extension is not switched
   on, the menu says ext4 disks will not mount and carries the item that opens
   System Settings. Opening the app while it is already running opens the
