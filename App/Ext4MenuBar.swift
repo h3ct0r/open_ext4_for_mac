@@ -164,9 +164,23 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // Whatever the sample-volume step attached, gone before we are.
+        // Detached, and it has to be. This type is @MainActor, so a plain
+        // Task {} here inherits the main actor -- and the main thread is the
+        // one about to block on the semaphore below. The task could never
+        // start: every Quit waited out the full twenty seconds, and the
+        // sample image it was waiting to detach stayed attached.
         let done = DispatchSemaphore(value: 0)
-        Task { await Ext4SampleVolume.detachAll(); done.signal() }
+        Task.detached { await Ext4SampleVolume.detachAll(); done.signal() }
         _ = done.wait(timeout: .now() + 20)
+    }
+
+    /// Opening the app while the agent is already running -- a double-click in
+    /// Applications, which is what a person does to "open Ext4Mac" -- used to
+    /// do nothing visible at all. It opens the Setup Assistant.
+    func applicationShouldHandleReopen(_ sender: NSApplication,
+                                       hasVisibleWindows flag: Bool) -> Bool {
+        if !panelIsUp { openAssistant() }
+        return false
     }
 
     // MARK: - Setup Assistant
@@ -335,7 +349,14 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     // them try again rather than needing a replug.
                     if let uuid = volume.uuid { self.asked.remove(uuid) }
                     appLog.error("unlock failed: \(why.message, privacy: .public)")
-                    self.report("Could not unlock \(volume.displayName)", why.message)
+                    // A wrong passphrase is the ordinary failure, and "no key
+                    // slot accepted the passphrase" with an OK button left
+                    // the person to find Unlock… again in a submenu.
+                    if self.offerRetry("Could not unlock \(volume.displayName)", why.message) {
+                        self.rebuildMenu()
+                        self.promptToUnlock(volume)
+                        return
+                    }
                 }
                 self.rebuildMenu()
             }
@@ -385,10 +406,30 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             header = "ext4 extension: checking…"
         }
         menu.addItem(withTitle: header, action: nil, keyEquivalent: "").isEnabled = false
+        if let state = extensionState, !state.enabled {
+            // Say what follows from it and give the way out. Without this an
+            // ext4 disk plugged into an unapproved install produces macOS's
+            // "not readable" dialog and a menu that explains nothing.
+            let why = menu.addItem(withTitle: "ext4 disks will not mount until it is switched on",
+                                   action: nil, keyEquivalent: "")
+            why.isEnabled = false
+            if state.registered {
+                let fix = menu.addItem(withTitle: "Open System Settings to Switch It On…",
+                                       action: #selector(openExtensionSettings), keyEquivalent: "")
+                fix.target = self
+            } else {
+                let fix = menu.addItem(withTitle: "Open Setup Assistant…",
+                                       action: #selector(openAssistant), keyEquivalent: "")
+                fix.target = self
+            }
+        }
         menu.addItem(.separator())
 
         if volumes.isEmpty {
-            let item = menu.addItem(withTitle: "No encrypted volumes attached",
+            // "No encrypted volumes attached" read as "Ext4Mac does not see
+            // my disk" to anyone holding a plain ext4 stick, which mounts by
+            // itself and is never listed here.
+            let item = menu.addItem(withTitle: "No locked encrypted disks",
                                     action: nil, keyEquivalent: "")
             item.isEnabled = false
         } else {
@@ -520,6 +561,12 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 90),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.title = "Ext4Mac"
+        // A window made in code is released by its own close() unless told
+        // otherwise, and ARC releases it again when the last reference goes:
+        // the agent crashed right after every unlock from the menu bar, as
+        // the key derivation finished ("message sent to deallocated
+        // instance"), and the menu-bar icon went with it.
+        window.isReleasedWhenClosed = false
         let label = NSTextField(labelWithString: message)
         label.frame = NSRect(x: 20, y: 46, width: 300, height: 20)
         let spinner = NSProgressIndicator(frame: NSRect(x: 20, y: 18, width: 300, height: 20))
@@ -537,6 +584,26 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func report(_ title: String, _ detail: String) {
         Ext4MenuBar.reportStatic(title, detail)
     }
+
+    /// A failure the person can do something about on the spot. True when
+    /// they chose to try again.
+    private func offerRetry(_ title: String, _ detail: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail.contains("no key slot accepted")
+            ? "That passphrase did not open this disk. Nothing was changed."
+            : detail
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// The header line, when the extension is not enabled: the one state in
+    /// which nothing else in this menu can work, and it used to be a greyed
+    /// out sentence with nothing to click.
+    @objc private func openExtensionSettings() { Ext4Setup.openSettingsPane() }
 
     fileprivate static func reportStatic(_ title: String, _ detail: String) {
         let alert = NSAlert()

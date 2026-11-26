@@ -269,20 +269,46 @@ enum Shell {
         do { try task.run() } catch {
             return Output(status: -1, stdout: "", stderr: error.localizedDescription)
         }
-        // Read before waiting: a command that fills the pipe buffer while we
-        // wait for it to exit would deadlock against us.
-        let outData = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        // Both pipes are drained while the command runs -- one that fills a
+        // pipe buffer while nobody reads would deadlock against us -- and the
+        // deadline covers the reading too. It did not: the reads came first
+        // and block until the child exits, so the timed wait began only after
+        // the command had already finished and the deadline could never
+        // fire. A stuck `diskutil eject` left the wizard on "Ejecting…" for
+        // ever.
+        final class Collected: @unchecked Sendable {
+            let lock = NSLock()
+            var out = Data(), err = Data()
+        }
+        let got = Collected()
+        let readers = DispatchGroup()
+        for (pipe, isErr) in [(out, false), (err, true)] {
+            DispatchQueue.global().async(group: readers) {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                got.lock.lock()
+                if isErr { got.err = data } else { got.out = data }
+                got.lock.unlock()
+            }
+        }
+        let exited = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { task.waitUntilExit(); exited.signal() }
 
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async { task.waitUntilExit(); done.signal() }
-        if done.wait(timeout: .now() + deadline) == .timedOut {
+        if exited.wait(timeout: .now() + deadline) == .timedOut {
             task.terminate()
-            _ = done.wait(timeout: .now() + 5)
+            if exited.wait(timeout: .now() + 5) == .timedOut {
+                kill(task.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 2)
+            }
+            // A grandchild can still hold the pipes open; do not wait on it.
+            _ = readers.wait(timeout: .now() + 1)
+            got.lock.lock(); defer { got.lock.unlock() }
             return Output(status: -1,
-                          stdout: String(decoding: outData, as: UTF8.self),
+                          stdout: String(decoding: got.out, as: UTF8.self),
                           stderr: "timed out after \(Int(deadline)) s")
         }
+        _ = readers.wait(timeout: .now() + 5)
+        got.lock.lock(); defer { got.lock.unlock() }
+        let outData = got.out, errData = got.err
         return Output(status: task.terminationStatus,
                       stdout: String(decoding: outData, as: UTF8.self),
                       stderr: String(decoding: errData, as: UTF8.self))

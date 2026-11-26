@@ -554,6 +554,10 @@ struct Ext4MacApp {
     }
 
     static func status() async {
+        // Line by line, even into a pipe. Captured output is fully buffered
+        // by default, so a status that stalled had shown its caller nothing
+        // of what it already knew.
+        setvbuf(stdout, nil, _IOLBF, 0)
         print("open_ext4_for_mac — ext2/ext3/ext4 for macOS via FSKit")
         print("")
 
@@ -597,8 +601,8 @@ struct Ext4MacApp {
         // What the extension last had to say about each volume it would not,
         // or could not, mount. Without the menu-bar agent running this is the
         // only place a locked container is reported at all.
-        if let dir = VolumeEventStore.directory(insideSandbox: false) {
-            let events = VolumeEventStore.all(in: dir)
+        if let dir = VolumeEventStore.directory(insideSandbox: false),
+           let events = Ext4Events.readWithDeadline(dir, { VolumeEventStore.all(in: dir) }) {
             if !events.isEmpty {
                 print("")
                 print("volumes with something to report (newest first):")

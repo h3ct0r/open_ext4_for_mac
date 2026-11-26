@@ -125,7 +125,10 @@ enum Ext4DiskUtilityInstall {
                              "-e", "do shell script (item 1 of argv) with administrator privileges",
                              "-e", "end run",
                              script],
-                            deadline: 120)
+                            // Long: this waits on a person typing an
+                            // administrator password, and the deadline is
+                            // real now (see Shell.run).
+                            deadline: 600)
         if out.status == 0 {
             log.info("disk utility bundle: \(what, privacy: .public) succeeded")
             return .installed

@@ -59,7 +59,11 @@ echo ""
 
 # 1. Nothing mounted through the driver may be in use while it goes.
 eject_ext_volumes() {
-  mount | awk '/\(ext4|\(ext3|\(ext2|fskit/ && /ext[234]/ {print $3}' | while read -r mp; do
+  # The mount point is everything between " on " and the " (" that opens the
+  # options: `print $3` cut "/Volumes/My Disk" at the space, the unmount of
+  # "/Volumes/My" failed, and the failure was swallowed below.
+  mount | awk '/\(ext4|\(ext3|\(ext2|fskit/ && /ext[234]/' \
+        | sed -e 's/^.* on \(\/.*\) (.*$/\1/' | while IFS= read -r mp; do
     diskutil unmount "$mp" >/dev/null 2>&1 || diskutil unmount force "$mp" >/dev/null 2>&1 || true
   done
 }
@@ -80,7 +84,14 @@ step "forget every stored LUKS key: $BIN forget --all --yes" \
 step "deregister the extension: pluginkit -r $APPEX" \
   bash -c "[ -d '$APPEX' ] && pluginkit -r '$APPEX' 2>/dev/null || true"
 
-# 5. The application, and with it the extension inside it.
+# 5. The application, and with it the extension inside it. The agent first:
+# removing the bundle from under a running one left its menu-bar icon alive,
+# serving a menu for an app that was no longer there.
+quit_agent() {
+  osascript -e 'tell application id "dev.h3ct0r.ext4mac" to quit' >/dev/null 2>&1 || true
+  pkill -x Ext4Mac >/dev/null 2>&1 || true
+}
+step "quit the Ext4Mac menu-bar agent" quit_agent
 step "remove $APP" rm -rf "$APP"
 
 # 6. The extension's container: cached keys, exported headers, volume events.

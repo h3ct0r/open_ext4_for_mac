@@ -38,7 +38,23 @@ step "installed" "yes ($APP)"
 # whether it was opened from Finder, and a script has no business relying on
 # that guess -- an earlier version of it launched the menu-bar agent here and
 # this line never returned.
-status=$("$APP/Contents/MacOS/Ext4Mac" status 2>/dev/null | sed -n 's/^status: //p')
+#
+# With a deadline. `status` also reads the extension's records out of its
+# container, and macOS can hold that read behind a consent prompt nobody is
+# there to answer -- a script, an SSH session, an agent's shell. A build before
+# the app learned to give up on that read blocks for ever, and this check with
+# it: the events and setup suites sat here for six minutes each until the
+# process was killed by hand (2026-11-25). Thirty seconds, then "cannot tell".
+status_out=$(mktemp "${TMPDIR:-/tmp}/ext4-status.XXXXXX")
+"$APP/Contents/MacOS/Ext4Mac" status >"$status_out" 2>/dev/null &
+status_pid=$!
+( sleep 30 & nap=$!; trap 'kill $nap 2>/dev/null; exit 0' TERM
+  wait $nap; kill -9 $status_pid 2>/dev/null ) >/dev/null 2>&1 &
+status_dog=$!
+wait $status_pid 2>/dev/null
+kill $status_dog 2>/dev/null; wait $status_dog 2>/dev/null
+status=$(sed -n 's/^status: //p' "$status_out")
+rm -f "$status_out"
 
 case "$status" in
     "")

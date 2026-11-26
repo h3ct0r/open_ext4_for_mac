@@ -17,7 +17,46 @@
 
 import Foundation
 
+/// Where a read that may never return leaves its answer.
+private final class DeadlineBox<T>: @unchecked Sendable { var value: T? }
+
 enum Ext4Events {
+
+    /// Read the extension's records, but not for ever.
+    ///
+    /// They live in the extension's own sandbox container, and macOS guards
+    /// another app's container: the first open() of it from a process whose
+    /// responsible app has not been allowed does not fail, it BLOCKS, behind
+    /// a consent prompt that may be on another screen or on no screen at all
+    /// (a script, an SSH session, an agent's shell). `Ext4Mac status` then sat
+    /// there printing nothing -- measured at six minutes before it was killed,
+    /// and scripts/check_extension.sh, which asks it whether the extension is
+    /// enabled, hung with it. The answer to that question never depended on
+    /// these files.
+    ///
+    /// So the read runs on another thread and the caller waits five seconds.
+    /// nil means it is still blocked; the caller carries on without it, and
+    /// this says why on stderr. The thread is abandoned: every caller is a
+    /// command-line verb about to exit.
+    static func readWithDeadline<T>(_ directory: URL,
+                                    _ read: @escaping @Sendable () -> T) -> T? {
+        let box = DeadlineBox<T>()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.value = read()
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 5) == .success { return box.value }
+        FileHandle.standardError.write("""
+            Ext4Mac: the extension's records could not be read: macOS has not \
+            answered for 5 s.
+              \(directory.path)
+            It is probably asking for permission to let the app this command was \
+            run from read another app's data. Allow it, or run this from Terminal.
+
+            """.data(using: .utf8)!)
+        return nil
+    }
 
     /// `Ext4Mac last-error <uuid|disk> [events-directory]`
     ///
@@ -41,9 +80,11 @@ enum Ext4Events {
         // Three pulls of a real stick recorded unmountFailed for disk4s2 and
         // this printed "no event recorded" (2026-09-05). By name, then: the
         // newest record whose device is this disk.
-        let event = VolumeEventStore.latest(forKey: cleaned, in: dir)
-            ?? VolumeEventStore.all(in: dir).first { $0.device == cleaned }
-        guard let event else {
+        guard let found = readWithDeadline(dir, {
+            VolumeEventStore.latest(forKey: cleaned, in: dir)
+                ?? VolumeEventStore.all(in: dir).first { $0.device == cleaned }
+        }) else { return 1 }
+        guard let event = found else {
             print("no event recorded for \(key)")
             return 1
         }
@@ -71,7 +112,9 @@ enum Ext4Events {
                 "Ext4Mac: no events directory\n".data(using: .utf8)!)
             return 1
         }
-        let recent = VolumeEventStore.recent(count, in: dir)
+        let wanted = count
+        guard let recent = readWithDeadline(dir, { VolumeEventStore.recent(wanted, in: dir) })
+        else { return 1 }
         if recent.isEmpty {
             print("no events recorded")
             return 1

@@ -598,8 +598,8 @@ struct SetupAssistantView: View {
             } else {
                 Text(model.detail(of: .approve))
                 Text("""
-                    macOS reserves this switch for a person at the keyboard, so we cannot do it \
-                    automatically in the app can. \
+                    macOS reserves this switch for a person at the keyboard, so Ext4Mac cannot \
+                    turn it on for you. \
 
                     In the pane that opens, find **File System Extensions** and turn on **open_ext4 (ext2/3/4)**.
                     """)
@@ -629,7 +629,7 @@ struct SetupAssistantView: View {
                 macOS registers a file system extension only while its app is running. \
                 
                 After a restart, the module will not appear in System Settings until Ext4Mac runs again. \
-                Starting at login is what makes the extension to work properly after a restart.
+                Starting at login is what keeps the extension working after a restart.
                 """)
             if model.state(of: .loginItem) == .ok {
                 Text("Ext4Mac starts at login.").foregroundStyle(.secondary)

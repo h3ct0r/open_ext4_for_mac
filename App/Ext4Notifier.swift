@@ -20,7 +20,28 @@ import AppKit
 import UserNotifications
 
 @MainActor
+/// Lets a notification show while Ext4Mac is the frontmost app.
+///
+/// Without a delegate that says so, macOS does not present a notification to
+/// a foreground app at all -- and this app is frontmost exactly when it has
+/// something to say: right after the passphrase prompt, and for as long as
+/// the Setup Assistant is open. "Mounted read-only", "could not be mounted"
+/// and "key rejected" were dropped at those moments.
+private final class ForegroundPresenter: NSObject, UNUserNotificationCenterDelegate, Sendable {
+    nonisolated override init() { super.init() }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler:
+                                    @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
 final class Ext4Notifier {
+
+    /// The delegate is held weakly by the notification center.
+    fileprivate static let presenter = ForegroundPresenter()
 
     private let directory: URL
     private var watched: URL?
@@ -44,6 +65,7 @@ final class Ext4Notifier {
     /// and a window explaining that it will -- is the interruption this whole
     /// wizard exists to remove; there the wizard asks, on its own step.
     func start(requestAuthorization: Bool = true) {
+        UNUserNotificationCenter.current().delegate = Ext4Notifier.presenter
         if requestAuthorization {
             Task { _ = await Ext4Notifier.requestAuthorization() }
         }
