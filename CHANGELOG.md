@@ -16,6 +16,59 @@ headings to be edited into one.
   its ".." was rewritten without its block's metadata checksum, so e2fsck
   reported "directory passes checks but fails checksum" and the Linux
   kernel refused to read the directory (`EBADMSG`).
+- Renaming a folder where it stands added a link to its parent that nothing
+  accounted for, every time (`e2fsck`: "Inode 2 ref count is 6, should be
+  5"). Renaming one hard link over another to the same file removed one name
+  and left the other in the directory twice.
+- **A write longer than the space preallocated for it corrupted the file.**
+  The blocks past the preallocation were written over the file's first
+  blocks, and their own place was left a hole; `e2fsck` called the result
+  clean. A Finder copy preallocates every file, so on a nearly full volume --
+  where the preallocation comes back short -- this was a copy that reads back
+  wrong.
+- A write past the end of a file, a short write into a new block, and a write
+  into a hole could each read back another, deleted file's contents. The gap
+  before a sparse write is now a hole, and a new block is zeroed around what
+  is written to it.
+- Extended attributes longer than 512 bytes read back cut to 512 through a
+  mounted volume, with no error: download origins, Finder comments, custom
+  icons. The largest file was also reported as 2 TiB where 16 TiB is allowed.
+- On volumes from Linux whose files share an attribute block (the same
+  SELinux label or ACL): deleting one file freed the block under the others,
+  setting an attribute on one crashed the driver, and removing one left both
+  blocks failing their checksums (lwext4 0092).
+- Replacing an attribute with a value too large to store failed and deleted
+  the value that was there (lwext4 0093).
+- Volumes whose superblock or group descriptors are damaged in ways the
+  Linux kernel refuses were mounted read-write: a block count with a high
+  half on a volume without `64bit`, and descriptors that put a bitmap or the
+  inode table outside the volume. Both are refused by name now, and a
+  descriptor that points at the superblock mounts read-only.
+- With a damaged bitmap, a new directory could be given a reserved inode or
+  have its first block written over the superblock; an extent mapping to
+  block 0 aborted the driver; reading an attribute name that began with
+  `system.posix_acl_access` could crash it (lwext4 0088 to 0091).
+- The menu-bar agent crashed after every unlock from its menu, as the key
+  derivation finished.
+- Quitting Ext4Mac took twenty seconds, and left the Setup Assistant's sample
+  volume attached.
+- `Ext4Mac status`, `last-error` and `events` could block for ever, printing
+  nothing, when macOS held the read of the extension's records behind a
+  permission prompt. They give up after five seconds and say why.
+- Notifications were not shown while Ext4Mac was the frontmost app.
+- The Setup Assistant's limits on `diskutil` and `hdiutil` never took effect,
+  so a stuck eject left it on "Ejecting…".
+- `make uninstall` cut a mount point at its first space and removed the app
+  from under the running agent.
+
+### Changed
+
+- A wrong passphrase offers Try Again. While the extension is not switched
+  on, the menu says ext4 disks will not mount and carries the item that opens
+  System Settings. Opening the app while it is already running opens the
+  Setup Assistant.
+- The nightly no longer counts libFuzzer's slow-unit reports as findings, and
+  keeps its artifacts ninety days.
 
 ## [0.2.0] - 2026-09-30
 
