@@ -77,10 +77,27 @@ summary() {
 # times the worst honest case and will only fire on something genuinely stuck.
 STAGE_TIMEOUT="${EXT4_STAGE_TIMEOUT:-900}"
 
+# Is build/bin/ext4dump still the sanitizer build? Asked before every stage of
+# an --asan run, because the failure it guards against is silent: a rebuild
+# anywhere swaps in a release binary and the suites go on passing.
+sanitizer_intact() {
+  otool -L "$ROOT/build/bin/ext4dump" 2>/dev/null | grep -q 'libclang_rt\.asan'
+}
+
 stage() {  # stage <name> <command...>
   local name="$1"; shift
   banner "$name"
   local start=$SECONDS
+
+  if [ "$ASAN" -eq 1 ] && ! sanitizer_intact; then
+    echo "  build/bin/ext4dump is no longer the AddressSanitizer build: something" | tee -a "$LOG"
+    echo "  rebuilt it in release since the build step. Everything from here would" | tee -a "$LOG"
+    echo "  run unwatched under a banner that says otherwise, so the run stops." | tee -a "$LOG"
+    STAGES+=("$name"); DURATIONS+=("-"); RESULTS+=("FAIL")
+    FAILED=1
+    summary
+    exit 1
+  fi
 
   # Backgrounded so it can be given a deadline, but still writing to the
   # terminal, because a stage that produces no output while it works is the
@@ -159,7 +176,13 @@ mkdir -p "$ROOT/build"
 banner "build"
 if [ "$ASAN" -eq 1 ]; then
   echo "  configuration: debug (AddressSanitizer + UBSan)" | tee -a "$LOG"
-  make tools CONFIG=debug > "$ROOT/build/build.log" 2>&1; BUILD_RC=$?
+  # The app first, and then the tools. The app's sample volume is made by
+  # build/bin/ext4dump, so `make app` relinks that binary in ITS config --
+  # release. Stage 5e used to build the app when it found none, and from
+  # that stage on every suite ran a release ext4dump under a banner that
+  # said AddressSanitizer. Built here, before the sanitizer tools, nothing
+  # later has a reason to rebuild it.
+  { make app && make tools CONFIG=debug; } > "$ROOT/build/build.log" 2>&1; BUILD_RC=$?
 else
   echo "  configuration: release" | tee -a "$LOG"
   make tools > "$ROOT/build/build.log" 2>&1; BUILD_RC=$?
