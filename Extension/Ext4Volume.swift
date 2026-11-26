@@ -256,8 +256,28 @@ final class Ext4Volume: FSVolume {
         withItems { liveItems.removeAll() }
     }
 
+    /// Drop `item` from the table -- this item, not whichever one holds its
+    /// inode number now.
+    ///
+    /// Removal was by key alone. An inode number is reused as soon as its
+    /// inode is freed, so the late reclaim of an item for a deleted file
+    /// removed the table entry of the NEW file that had been given its
+    /// number, and the next lookup of that file made a second FSItem for a
+    /// vnode the kernel already had.
     func forget(_ item: Ext4Item) {
-        withItems { _ = liveItems.removeValue(forKey: item.inode) }
+        withItems {
+            if liveItems[item.inode] === item {
+                liveItems.removeValue(forKey: item.inode)
+            }
+        }
+    }
+
+    /// The inode behind `item` has been freed on the medium while FSKit may
+    /// still hold the item (a removed directory, which is not deferred). Its
+    /// number is about to be handed to something else: that something must
+    /// get an item of its own.
+    func retire(_ item: Ext4Item) {
+        forget(item)
     }
 
     /// ext4's inode flags, in the BSD `st_flags` vocabulary macOS speaks.

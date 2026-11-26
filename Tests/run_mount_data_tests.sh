@@ -564,6 +564,27 @@ opck "a 2000-byte xattr reads back whole"  "$(xattr -p user.big "$MNT/g.txt" 2>/
 opck "and reads back the same"             "$(xattr -p user.big "$MNT/g.txt" 2>/dev/null)" "$big"
 mkdir "$MNT/rn"; mv "$MNT/rn" "$MNT/rn2"; mv "$MNT/rn2" "$MNT/rn"
 opck "a folder renamed in place is still there" "$([ -d "$MNT/rn" ] && echo y)" "y"
+# A file replaced by a rename while a descriptor is open on it: the atomic
+# save. The descriptor must go on reading the file it opened. The replaced
+# inode used to be freed on the spot.
+echo "the original" > "$MNT/held.txt"; echo "the replacement" > "$MNT/held.new"
+opck "an open file renamed over keeps its contents for the descriptor" "$(python3 -c "
+import os
+f = open('$MNT/held.txt'); os.rename('$MNT/held.new', '$MNT/held.txt')
+open('$MNT/after.txt', 'w').write('a new file, which used to take the freed inode')
+print(f.read().strip())")" "the original"
+opck "and the name reads the replacement"   "$(cat "$MNT/held.txt")" "the replacement"
+# A deleted file's space comes back without waiting for an unmount. Every
+# removed file is now held until FSKit lets go of it; this is the cell that
+# says FSKit does let go.
+dd if=/dev/urandom of="$MNT/space.bin" bs=1048576 count=8 2>/dev/null; sync
+before=$(df -k "$MNT" | awk 'NR==2{print $4}')
+rm "$MNT/space.bin"; sync; sleep 3
+after=$(df -k "$MNT" | awk 'NR==2{print $4}')
+opck "deleting an 8 MB file frees its space within seconds" "$([ $((after - before)) -ge 8000 ] && echo y || echo "freed $((after - before)) KiB")" "y"
+# Nanoseconds and the creation time survive a preserved copy.
+python3 -c "import os; os.utime('$MNT/g.txt', ns=(1700000000123456789, 1700000000123456789))" 2>/dev/null
+opck "a modification time keeps its nanoseconds" "$(python3 -c "import os; print(os.stat('$MNT/g.txt').st_mtime_ns)")" "1700000000123456789"
 touch "$MNT/d/x"; echo z > "$MNT/d/y"
 opck "a directory lists what it holds"     "$(ls "$MNT/d" | tr '\n' ' ' | xargs)" "x y"
 python3 -c "

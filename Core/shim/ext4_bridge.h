@@ -275,6 +275,7 @@ typedef struct {
     uint64_t files;
     uint64_t problems;
     char     first_problem[256];
+    bool     partial;        /* the walk stopped at its time budget */
 } ext4b_check_result;
 
 /* Walk the directory tree of a mounted volume and check its answers against
@@ -287,6 +288,13 @@ typedef struct {
  * the tree. It is nonetheless the shape of damage this driver has actually
  * produced; see Core/shim/ext4_check.c. */
 int ext4b_check_tree(ext4b_device *dev, ext4b_check_result *out);
+
+/* The same walk, stopped after `budget_ms` milliseconds (0 = no limit) with
+ * `partial` set. For the check DiskArbitration runs before every mount: the
+ * walk reads one inode per directory entry on the volume, and on a disk with
+ * a million files that is minutes during which nothing appears in Finder. */
+int ext4b_check_tree_budget(ext4b_device *dev, ext4b_check_result *out,
+                            uint32_t budget_ms);
 
 /* -------------------------------------------------------------- directory -- */
 

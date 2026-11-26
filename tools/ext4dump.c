@@ -2102,8 +2102,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "decrypted %llu bytes\n", (unsigned long long)done);
 
     } else if (strcmp(cmd, "check") == 0) {
+        /* `check <ms>` gives the walk the time budget the pre-mount check
+         * runs under, to show that it stops and says so. */
         ext4b_check_result res;
-        r = ext4b_check_tree(dev, &res);
+        r = ext4b_check_tree_budget(dev, &res,
+                                    argc > 3 ? (uint32_t)strtoul(argv[3], NULL, 10) : 0);
         if (r != 0) {
             fprintf(stderr, "check: %s\n", ext4b_strerror(r));
             rc = 1;
@@ -2111,6 +2114,8 @@ int main(int argc, char **argv)
             printf("directories: %llu\n", (unsigned long long)res.directories);
             printf("files:       %llu\n", (unsigned long long)res.files);
             printf("problems:    %llu\n", (unsigned long long)res.problems);
+            if (res.partial)
+                printf("partial:     the walk stopped at its time budget\n");
             if (res.problems)
                 printf("first:       %s\n", res.first_problem);
             rc = res.problems ? 1 : 0;

@@ -259,7 +259,12 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         // means either a reload of the same device or a genuine second device
         // -- the latter is a contract violation we refuse loudly rather than
         // silently leaking the first bridge and its still-open volume.
-        let existing = state.withLock { $0.bridge != nil ? $0.lastSeen?.bsdName : nil }
+        // The MOUNTED device's name, from the bridge that holds it. This read
+        // `lastSeen`, which every probe overwrites: after a probe of some
+        // other disk the comparison was against that one, and a reload of
+        // the mounted device was refused as a second volume -- or a second
+        // volume was taken for a reload and the live mount closed.
+        let existing = state.withLock { $0.bridge?.resource.bsdName }
         if let existing {
             if existing == device.bsdName {
                 Ext4Log.info("reloading \(device.bsdName); closing the previous mount first")
@@ -480,13 +485,21 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         var unmountRC: Int32 = 0
         do {
             unmountRC = try await executor.run {
-                ext4b_unmount(OpaquePointer(bitPattern: handle))
+                let rc = ext4b_unmount(OpaquePointer(bitPattern: handle))
+                // Destroyed HERE, on the executor, in the same block as the
+                // unmount. It was done after the await, on whatever thread
+                // resumed: an operation already queued behind the unmount
+                // then ran against a device that was unmounted but not yet
+                // nil -- EINVAL, which for checkAccess fails the eject -- or
+                // read the pointer a moment before it was freed.
+                bridge.close()
+                return rc
             }
         } catch {
             Ext4Log.error("closing the volume: unmount never ran (\(error))")
             unmountRC = -1
         }
-        bridge.close()
+        bridge.close()      // idempotent; covers the path where the block never ran
         if unmountRC != 0 {
             Ext4Log.error("unmount failed (\(unmountRC)) while closing the "
                           + "volume: something it was asked to write may not "

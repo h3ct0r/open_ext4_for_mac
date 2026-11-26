@@ -45,10 +45,13 @@ extension Ext4Volume: FSVolume.OpenCloseOperations {
             return left
         }
 
-        // Last close of a file that was unlinked while open: this is the moment
-        // its inode can finally go.
-        if remaining <= 0 {
-            await releaseIfPending(ext4Item.inode)
-        }
+        // Not the moment a removed file's inode can go, though it was used
+        // as one. This count is of calls, and FSKit's open and close are
+        // changes to the set of retained modes -- a second descriptor need
+        // not produce a second openItem -- so "the count reached zero" can
+        // arrive with the file still open. deactivateItem (asked for with
+        // .forRemovedItems) and reclaimItem are the kernel saying the last
+        // user has gone, and they do the release.
+        _ = remaining
     }
 }

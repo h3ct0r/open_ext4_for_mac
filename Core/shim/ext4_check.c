@@ -38,6 +38,14 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <time.h>
+
+static uint64_t check_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
 /* A sane ceiling on the inode count we will allocate a visited-bitmap for.
  * 2^32 inodes is 512 MiB of bitmap; no real volume this driver mounts has
@@ -100,6 +108,8 @@ typedef struct {
     uint32_t            dir_inode;
     uint32_t            subdirs;      /* excluding . and ..                */
     bool                out_of_memory;
+    uint64_t            deadline_ms;  /* 0: none                           */
+    uint32_t            entries;      /* since the clock was last read     */
 } walk_ctx;
 
 static void problem(ext4b_check_result *out, const char *fmt, ...)
@@ -122,6 +132,14 @@ static bool on_entry(void *ctx,
 {
     (void)next_cookie;
     walk_ctx *w = ctx;
+
+    /* One directory can be the whole budget. The clock is read every 256
+     * entries, not every one. */
+    if (w->deadline_ms && (++w->entries & 0xFF) == 0 &&
+        check_now_ms() >= w->deadline_ms) {
+        w->out->partial = true;
+        return false;
+    }
 
     /* "." and ".." are the directory's own link count, not children. */
     if ((name_len == 1 && name[0] == '.') ||
@@ -184,10 +202,17 @@ static bool on_entry(void *ctx,
 
 int ext4b_check_tree(ext4b_device *dev, ext4b_check_result *out)
 {
+    return ext4b_check_tree_budget(dev, out, 0);
+}
+
+int ext4b_check_tree_budget(ext4b_device *dev, ext4b_check_result *out,
+                            uint32_t budget_ms)
+{
     if (!dev || !out)
         return EINVAL;
 
     memset(out, 0, sizeof *out);
+    uint64_t deadline = budget_ms ? check_now_ms() + budget_ms : 0;
 
     ext4b_statfs_info sfs;
     if (ext4b_statfs(dev, &sfs) != 0)
@@ -223,6 +248,11 @@ int ext4b_check_tree(ext4b_device *dev, ext4b_check_result *out)
     while (stack.count > 0) {
         uint32_t dir = stack.items[--stack.count];
 
+        if (deadline && check_now_ms() >= deadline) {
+            out->partial = true;
+            break;
+        }
+
         ext4b_attrs da;
         int r = ext4b_getattr(dev, dir, &da);
         if (r != 0) {
@@ -234,6 +264,7 @@ int ext4b_check_tree(ext4b_device *dev, ext4b_check_result *out)
         walk_ctx w = {
             .dev = dev, .out = out, .stack = &stack,
             .visited = &visited, .dir_inode = dir,
+            .deadline_ms = deadline,
         };
 
         r = ext4b_readdir(dev, dir, 0, on_entry, &w);
@@ -246,6 +277,10 @@ int ext4b_check_tree(ext4b_device *dev, ext4b_check_result *out)
             rc = ENOMEM;
             goto done;
         }
+        /* Stopped inside this directory: its subdirectory count is short,
+         * so the link-count comparison below would cry wolf. */
+        if (out->partial)
+            break;
 
         /*
          * A directory's link count is "." plus its parent's entry for it plus

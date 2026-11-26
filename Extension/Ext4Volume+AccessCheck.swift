@@ -106,12 +106,19 @@ extension Ext4Volume {
         let result = try await executor.run { [self] in
             guard let dev = deviceIfOpen else { throw Ext4Error.invalid }
             var r = ext4b_check_result()
-            let rc = ext4b_check_tree(dev, &r)
+            // Five seconds, then stop. DiskArbitration runs this check
+            // before EVERY mount and waits for it, and the walk reads one
+            // inode per directory entry on the volume in a single executor
+            // block: a disk with a few hundred thousand files, on USB 2,
+            // showed nothing in Finder for minutes and looked like a failed
+            // mount. A partial walk says so; e2fsck is the full check.
+            let rc = ext4b_check_tree_budget(dev, &r, 5000)
             try Ext4Error.check(rc, "check")
             return r
         }
 
-        task.logMessage("walked \(result.directories) directories and \(result.files) files")
+        task.logMessage("walked \(result.directories) directories and \(result.files) files"
+                        + (result.partial ? " in the five seconds this check allows itself; the rest was not walked" : ""))
 
         if result.problems == 0 {
             task.logMessage("no structural problems found in the directory tree")

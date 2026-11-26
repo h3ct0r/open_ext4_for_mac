@@ -31,8 +31,11 @@ extension Ext4Volume: FSVolume.ItemDeactivation {
         // open-unlinked file's last user goes away, so the inode we held back
         // in removeItem can finally be freed.
         await releaseIfPending(ext4Item.inode)
-        // Dropping the cached item here is safe and idempotent: reclaimItem
-        // does the same, and a later lookup rebuilds it from the inode.
-        forget(ext4Item)
+        // The item stays in the table. This is VNOP_INACTIVE, not reclaim:
+        // the kernel still has the vnode and the FSItem, and "a later lookup
+        // rebuilds it" was the bug -- the rebuilt one is a second FSItem for
+        // a file the kernel already holds one for. Every file copied with a
+        // preallocation was deactivated at its last close and forgotten
+        // here. reclaimItem is where an item leaves.
     }
 }

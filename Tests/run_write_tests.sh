@@ -942,6 +942,29 @@ for shape in "rm /old|put /new $TMP/new.bin" "truncate /keep 0|put /other $TMP/n
 done
 rm -f "$TMP/reuse.img" "$TMP/reuse.out"
 
+# ============================================================= check budget ==
+echo
+echo "the pre-mount check has a time budget"
+# DiskArbitration runs the structural check before every mount and waits for
+# it. The walk reads an inode for every name on the volume, with no limit:
+# a disk with a great many files showed nothing in Finder for minutes. With a
+# budget it stops, says it stopped, and reports no problem it did not see.
+budget_img="$TMP/budget.img"
+rm -f "$budget_img"; dd if=/dev/zero of="$budget_img" bs=1048576 count=64 2>/dev/null
+"$DUMP" "$budget_img" format 4 4096 BUDGET >/dev/null 2>&1
+{ for d in 1 2 3 4; do echo "mkdir /d$d"; for i in $(seq 1 600); do echo "create /d$d/f$i"; done; done; } > "$TMP/budget.txt"
+"$DUMP" "$budget_img" script "$TMP/budget.txt" >/dev/null 2>&1
+full=$("$DUMP" "$budget_img" check 2>/dev/null)
+expect_eq "an unbounded walk sees every file" "2400" "$(awk '/^files:/{print $2}' <<<"$full")"
+grep -q '^partial:' <<<"$full" && bad "and is not called partial" || ok "and is not called partial"
+short=$("$DUMP" "$budget_img" check 1 2>/dev/null); rc=$?
+if grep -q '^partial:' <<<"$short" && [ "$(awk '/^files:/{print $2}' <<<"$short")" -lt 2400 ]; then
+  ok "a walk given one millisecond stops and says so ($(awk '/^files:/{print $2}' <<<"$short") of 2400 files)"
+else
+  bad "a walk given one millisecond stops and says so" "$(tr '\n' ' ' <<<"$short")"
+fi
+expect_eq "and invents no problem from what it did not walk" "0" "$(awk '/^problems:/{print $2}' <<<"$short")"
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

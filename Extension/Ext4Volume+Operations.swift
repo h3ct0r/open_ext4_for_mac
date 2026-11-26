@@ -82,6 +82,9 @@ extension Ext4Volume: FSVolume.Operations {
     /// I/O. The worst outcome is a free-block count one transaction stale.
     var volumeStatistics: FSStatFSResult {
         let result = FSStatFSResult(fileSystemTypeName: "ext\(probe.generation)")
+        // The personality in Info.plist: FSSubType 0, 1, 2 for ext2, ext3,
+        // ext4. Never set, so every volume reported 0 -- ext2.
+        result.fileSystemSubType = max(0, Int(probe.generation) - 2)
         var stats = ext4b_statfs_info()
         guard let dev = deviceIfOpen, ext4b_statfs(dev, &stats) == 0 else {
             return result
@@ -199,7 +202,11 @@ extension Ext4Volume: FSVolume.Operations {
         return try await executor.run { [self] in
             let attrs = try fetchAttributes(inode: ext4Item.inode)
             let out = FSItem.Attributes()
-            populate(out, from: attrs, requested: wanted)
+            // A file's parent is the directory this item was reached through,
+            // which the item itself remembers. Asking the table instead fell
+            // back to the root for any item no longer in it.
+            populate(out, from: attrs, requested: wanted,
+                     parentHint: attrs.type == EXT4B_TYPE_DIR ? nil : ext4Item.parent)
             return out
         }
     }
@@ -271,8 +278,18 @@ extension Ext4Volume: FSVolume.Operations {
             let current = try await executor.run { [self] in
                 Ext4Volume.bsdFlags(from: try fetchAttributes(inode: ext4Item.inode))
             }
-            guard request.flags == current else { throw Ext4Error.posix(EPERM) }
-            consumed.insert(.flags)
+            // Refused only when it would lie about protection: setting or
+            // clearing immutable or append-only, which this driver cannot
+            // do. Anything else it cannot store -- UF_HIDDEN, nodump -- is
+            // left out of consumedAttributes, which is how FSKit is told a
+            // format has nowhere to keep an attribute. Throwing EPERM for
+            // those failed `cp -p` and Finder copies of a hidden file that
+            // every other filesystem takes.
+            let guarded = UInt32(UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND)
+            guard (request.flags ^ current) & guarded == 0 else {
+                throw Ext4Error.posix(EPERM)
+            }
+            if request.flags == current { consumed.insert(.flags) }
         }
 
         if mask != 0 {
@@ -504,11 +521,24 @@ extension Ext4Volume: FSVolume.Operations {
         // overwhelmingly common case.
         let unreferenced = try await executor.run { [self] in
             let dev = try device
-            // Evaluate "is it still open?" HERE, inside the executor task, not
-            // before it: computed outside, an openItem landing between the
-            // check and the unlink would make us free an inode a descriptor
-            // still points at -- the exact leak the deferral exists to prevent.
-            let defer_ = isOpen(victim.inode)
+            // Deferred for every file, not only one this extension believes
+            // is open. FSKit's contract for removeItem is "remove the name;
+            // remove and deallocate the item in reclaimItem", and it exists
+            // because the kernel still holds the item: freeing the inode
+            // here let its number be given to the next file created while
+            // the old FSItem was still live for it -- a watched or
+            // transiently referenced file, deleted, then any new file. And
+            // the old test, "is it open?", rested on a count of open calls
+            // that the kernel does not promise to make one per descriptor.
+            // The inode waits on the orphan list, where a crash is safe, for
+            // deactivateItem or reclaimItem.
+            //
+            // A directory is not deferred: the orphan path is for files. Its
+            // item is retired below instead.
+            var kind = ext4b_attrs()
+            let isDirectory = ext4b_getattr(dev, victim.inode, &kind) == 0
+                           && kind.type == EXT4B_TYPE_DIR
+            let defer_ = !isDirectory
             var orphaned = false
             // The entry may be stored in the other canonical form (written on
             // Linux, asked for by macOS); unlink the one that is really there.
@@ -519,6 +549,7 @@ extension Ext4Volume: FSVolume.Operations {
                                 raw.count, defer_, &orphaned)
             }
             try Ext4Error.check(rc, "unlink")
+            if isDirectory { retire(victim) }
             return orphaned
         }
 
@@ -558,7 +589,13 @@ extension Ext4Volume: FSVolume.Operations {
             // freed: removeItem has deferred for that case all along, and a
             // rename over a file is the same loss of its last name. Decided
             // here, inside the executor block, for removeItem's reason.
-            let defer_ = over.map { isOpen($0.inode) } ?? false
+            // Whenever FSKit names an item being replaced: it still holds
+            // that item, open or not (see removeItem).
+            let defer_ = over != nil
+            var overKind = ext4b_attrs()
+            let overIsDirectory = over.map {
+                ext4b_getattr(dev, $0.inode, &overKind) == 0 && overKind.type == EXT4B_TYPE_DIR
+            } ?? false
             var held: UInt32 = 0
             let rc = srcData.withUnsafeBytes { s -> Int32 in
                 dstData.withUnsafeBytes { d -> Int32 in
@@ -569,6 +606,8 @@ extension Ext4Volume: FSVolume.Operations {
                 }
             }
             try Ext4Error.check(rc, "rename")
+            // A replaced directory is freed at once; see removeItem.
+            if overIsDirectory, let over { retire(over) }
             return held
         }
         if deferred != 0 {
@@ -698,12 +737,17 @@ private let packEntry: @convention(c) (UnsafeMutableRawPointer?,
     // a readdir that does not need them should not pay for an inode read each.
     var attributes: FSItem.Attributes?
     if let wanted = state.pointee.wanted {
-        if let a = try? state.pointee.volume.fetchAttributes(inode: inode) {
-            let out = FSItem.Attributes()
-            state.pointee.volume.populate(out, from: a, requested: wanted,
-                                          parentHint: state.pointee.parent)
-            attributes = out
+        guard let a = try? state.pointee.volume.fetchAttributes(inode: inode) else {
+            // Attributes were asked for and this entry's inode cannot be
+            // read. Packing it without them hands FSKit an entry that breaks
+            // its own request, and one unreadable inode could fail a whole
+            // listing; leave the entry out and carry on with the rest.
+            return true
         }
+        let out = FSItem.Attributes()
+        state.pointee.volume.populate(out, from: a, requested: wanted,
+                                      parentHint: state.pointee.parent)
+        attributes = out
     }
 
     return state.pointee.packer.packEntry(name: name,

@@ -102,7 +102,17 @@ extension Ext4Volume: FSVolume.XattrOperations {
 
         // Honour the create/replace policy before touching the volume, so a
         // policy violation never leaves a partial change behind.
-        let existing = try? await xattr(named: name, of: item)
+        // Only "there is no such attribute" means absent. `try?` made every
+        // failure mean it -- an I/O error let .mustCreate overwrite and
+        // turned .mustReplace into "no such attribute".
+        let existing: Data?
+        do {
+            existing = try await xattr(named: name, of: item)
+        } catch {
+            guard (error as NSError).domain == NSPOSIXErrorDomain,
+                  (error as NSError).code == Int(ENOATTR) else { throw error }
+            existing = nil
+        }
         switch policy {
         case .mustCreate where existing != nil:
             throw Ext4Error.posix(EEXIST)
