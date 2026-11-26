@@ -199,7 +199,7 @@ fmode=$(stat -f %Lp "$D/perm-1.json" 2>/dev/null || stat -c %a "$D/perm-1.json")
 # No temporary file left behind. The atomic write makes one in the same
 # directory; if it survives, the rename did not happen and somebody is reading
 # a file nothing will ever replace.
-leftover=$(ls -a "$D" | grep -c '\.tmp$' || true)
+leftover=$(find "$D" -maxdepth 1 -name '*.tmp' | wc -l | tr -d ' ')
 [ "$leftover" = "0" ] && ok "no temporary file is left behind" \
                       || bad "no temporary file is left behind" "$leftover found"
 

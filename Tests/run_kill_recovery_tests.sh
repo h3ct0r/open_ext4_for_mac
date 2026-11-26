@@ -258,6 +258,7 @@ wedged() {
 # capture would hang in place of the check, which is the same hang with extra
 # steps. A file has no such problem.
 fsck_target() {   # fsck_target <outfile>
+  # shellcheck disable=SC2024  # the report is ours to write; only e2fsck needs root
   if [ -n "$DEVICE" ]; then sudo e2fsck -fn "/dev/$DEVICE" > "$1" 2>&1
   else e2fsck -fn "$WORK/k.img" > "$1" 2>&1; fi
 }
@@ -373,7 +374,7 @@ for round in $(seq 1 $((ROUNDS + 1))); do
   # released the dead instance's claim yet -- unmount it and keep waiting,
   # or the timed number below is the time to NOT run recovery.
   mounted=0; MOUNT_SECS=0
-  for attempt in 1 2 3 4 5 6 7 8; do
+  for _ in 1 2 3 4 5 6 7 8; do
     t0=$SECONDS
     if mount_target; then
       if mounted_rw; then

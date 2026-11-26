@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared plumbing for test suites. Source it:
 #
 #     ROOT="$(cd "$(dirname "$0")/.." && pwd)"

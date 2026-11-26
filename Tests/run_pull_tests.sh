@@ -145,7 +145,13 @@ wait_mounted() {  # $1 = seconds
   return 1
 }
 
-snapshot_disks() { ls /dev | grep -E '^disk[0-9]+$'; }
+snapshot_disks() {
+  local d
+  for d in /dev/disk*; do
+    [[ ${d#/dev/} =~ ^disk[0-9]+$ ]] && echo "${d#/dev/}"
+  done
+  return 0
+}
 
 wait_new_disk() {  # $1 = snapshot taken after the old node vanished
   local new="" d
@@ -215,6 +221,7 @@ for r in $(seq 1 "$ROUNDS"); do
 
   sudo -v
   echo "  formatting (takes a while; newfs runs during partitioning)..."
+  # shellcheck disable=SC2024  # the log is ours to write; only the format needs root
   if ! sudo env DEVICE="$CUR" CONFIRM=ERASE EXT4_LABEL="$LABEL" EXT4_SIZE="$EXT4_SIZE" \
       bash "$ROOT/scripts/prepare_device.sh" > "$RD/prepare.log" 2>&1; then
     tail -5 "$RD/prepare.log" | sed 's/^/    | /'

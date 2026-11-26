@@ -23,7 +23,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 BIN="$ROOT/build/bin/ext4_fuzz"
 OUT="$ROOT/.fuzz/cov"
@@ -138,9 +138,9 @@ ext4b_orphan_cleanup
 # their content, which is also the name of the artifact it writes.
 run_coverage() {  # run_coverage <mode> <logfile>
   local mode="$1" log="$2"
-  local inputs=("$SEEDS") attempt unit sha
+  local inputs=("$SEEDS") unit sha
   [ -n "$CORPUS" ] && [ -d "$CORPUS/$mode" ] && inputs+=("$CORPUS/$mode")
-  for attempt in 1 2 3 4 5; do
+  for _ in 1 2 3 4 5; do
     EXT4_FUZZ_MODE="$mode" EXT4_FUZZ_NO_SELFTEST=1 \
       "$BIN" -runs=0 -max_len=8388608 -rss_limit_mb=4096 \
              -print_coverage=1 -detect_leaks=0 \

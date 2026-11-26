@@ -260,6 +260,11 @@ validate:  ## every stage, including the Linux-kernel and mounted ones
 validate-asan:  ## validate on the sanitizer core
 	@bash scripts/run_full_validation.sh --asan
 
+# shellcheck and actionlint, pinned, through Docker. CI's lint job runs the
+# same script.
+lint:  ## shellcheck the scripts and actionlint the workflows
+	@bash scripts/lint.sh
+
 # The subset a GitHub runner can run: no Docker, no mounted extension, no
 # hands. Exactly what .github/workflows/ci.yml calls, so this is how you find
 # out whether CI will be green before you push rather than after.

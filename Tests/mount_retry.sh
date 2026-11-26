@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Mounting an ext4 volume, allowing for the one transient that is not ours.
 #
 # Sourced rather than folded into lib.sh because the two suites that most need
@@ -33,6 +34,7 @@ mount_ext4_retry() {
     MOUNT_RETRY_ATTEMPTS=0
 
     for (( i = 1; i <= attempts; i++ )); do
+        # shellcheck disable=SC2034  # read by the suites that source this
         MOUNT_RETRY_ATTEMPTS=$i
         if out=$(mount -F -t ext4 "$dev" "$mnt" 2>&1); then
             return 0

@@ -113,11 +113,9 @@ rm -rf "$WORK"; mkdir -p "$WORK" "$KEYDIR" 2>/dev/null; mkdir -p "$MNT"
 CAN_PLACE_KEYS=1
 ( : > "$KEYDIR/.probe" ) 2>/dev/null &
 probe_pid=$!
-probe_hung=0
 for _ in 1 2 3 4 5; do kill -0 "$probe_pid" 2>/dev/null || break; sleep 1; done
 if kill -0 "$probe_pid" 2>/dev/null; then
   kill -9 "$probe_pid" 2>/dev/null
-  probe_hung=1
   CAN_PLACE_KEYS=0
   note "  note: writing into the extension container HANGS (container write"
   note "        policy wedged; a reboot clears it). Direct key-file stages"

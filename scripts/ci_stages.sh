@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The stage runner shared by the CI entry points.
 #
 # There are two sets -- scripts/ci_offline.sh on macOS and scripts/ci_linux.sh

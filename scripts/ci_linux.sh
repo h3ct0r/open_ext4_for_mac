@@ -30,7 +30,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 if [ "$(uname -s)" != "Linux" ]; then
   echo "scripts/ci_linux.sh runs on Linux. On macOS the same suites reach a"

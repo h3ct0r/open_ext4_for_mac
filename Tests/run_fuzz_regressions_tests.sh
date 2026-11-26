@@ -56,7 +56,7 @@ fi
 echo ""
 
 rows=0
-while read -r file mode verbs fix note; do
+while read -r file mode verbs fix _; do
   case "$file" in ''|'#'*) continue ;; esac
   rows=$(( rows + 1 ))
 

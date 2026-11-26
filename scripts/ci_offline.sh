@@ -31,7 +31,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 # The stage runner -- deadlines, per-suite logs, the tally -- is shared with
 # the Linux oracle set, so both print the same summary and "green" means the

@@ -19,7 +19,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 FUZZ_CC="${FUZZ_CC:-/opt/homebrew/opt/llvm/bin/clang}"
 

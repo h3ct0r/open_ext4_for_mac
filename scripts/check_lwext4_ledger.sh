@@ -19,7 +19,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 LEDGER=docs/lwext4-changes.md
 
 if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != "false" ]; then

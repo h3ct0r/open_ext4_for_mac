@@ -11,6 +11,7 @@ brew install e2fsprogs              # mke2fs, e2fsck, debugfs
 make                                # Ext4Mac.app
 make test                           # read + write suites, offline
 make validate                       # everything; Docker for the Linux stages
+make lint                           # shellcheck + actionlint (Docker), as CI runs them
 make help                           # every target
 ```
 

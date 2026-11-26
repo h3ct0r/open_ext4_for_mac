@@ -159,7 +159,8 @@ report() {
     else
         echo "  soak: $passed clean round(s) of $what as of $(date +%Y-%m-%d)"
     fi
-    exit $([ -n "$failed_at" ] && echo 1 || echo 0)
+    [ -z "$failed_at" ]
+    exit $?
 }
 trap report INT TERM
 
@@ -199,7 +200,7 @@ fuzz_interlude() {
     fi
 
     mkdir -p "$ROOT/.fuzz/crashes" "$ROOT/.fuzz/logs"
-    local before after new
+    local before after
     before=$(find "$ROOT/.fuzz/crashes" -type f -size +0 ! -name 'slow-unit-*' ! -name '*.repro' 2>/dev/null | wc -l | tr -d " ")
 
     # A corpus is a memory budget: libFuzzer holds every accepted unit in

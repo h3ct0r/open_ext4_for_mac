@@ -35,7 +35,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-BUNDLE_ID="dev.h3ct0r.ext4mac.Ext4FS"
 # Registered is not enabled, and this suite cannot tell the difference from
 # its own failures: every cell just reports "Module ... is disabled!" and the
 # stage reads as a code failure. Its sibling mounted suites exit 77 (skip) in
@@ -113,7 +112,7 @@ if mount -F -t ext4 "${DEV#/dev/}" "$MNT" 2>/dev/null; then
   # issued into that re-probe loses with a transient failure. Not a driver
   # fault, and a single attempt makes this cell flaky rather than meaningful.
   remounted=0
-  for attempt in 1 2 3 4 5; do
+  for _ in 1 2 3 4 5; do
     mount -F -t ext4 "${DEV#/dev/}" "$MNT" 2>/dev/null && { remounted=1; break; }
     sleep 2
   done
@@ -170,7 +169,7 @@ fi
 # loses with a transient ENOTSUP. It is not an fsck_fskit failure -- the check
 # succeeds every time it is not racing DA -- so let the race settle and retry.
 out=""
-for attempt in 1 2 3; do
+for _ in 1 2 3; do
   out=$(fsck_fskit -t ext4 "$DEV" 2>&1)
   grep -q "startCheck entered" <<<"$out" && break
   sleep 2

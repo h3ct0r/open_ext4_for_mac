@@ -143,8 +143,7 @@ awk 'BEGIN{
 # dirty journal on a stick replays inside DiskArbitration's patience, and
 # "plausible" is a range, not a number. (The DEEPEST journal a 128 MiB log can
 # hold is a different and harder question -- it belongs with the operating
-# envelope, not here.)
-TARGET_TRANS=1750
+# envelope, not here.) Aimed at about 1750.
 TRANS_MIN=1200
 TRANS_MAX=2600
 
@@ -160,7 +159,7 @@ dirty_ok=""
 # keeps a bracket [too shallow, too deep] and halves it; a zero sample steers
 # neither side.
 kill_lo=1; kill_hi=""; kill_after=20
-for attempt in 1 2 3 4 5 6 7 8; do
+for _ in 1 2 3 4 5 6 7 8; do
   cp "$WORK/bench.img" "$WORK/dirty.img"
   # The batch size is pinned, not inherited. This cell needs a log deep in
   # TRANSACTIONS -- the window above is counted in them -- and how many a given

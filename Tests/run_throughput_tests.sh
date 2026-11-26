@@ -69,12 +69,12 @@ fi
 # 2844 MB/s. Every measurement below is therefore checked against the work it
 # was supposed to do, and a benchmark that cannot verify its own work is not a
 # benchmark.
-timed() { local s=$(python3 -c 'import time;print(time.time())'); "$@" >/dev/null 2>&1;
+timed() { local s; s=$(python3 -c 'import time;print(time.time())'); "$@" >/dev/null 2>&1;
           python3 -c "import time;print(f'{time.time()-$s:.2f}')"; }
 
 # expect_size <file> <mb> -- die rather than report a number for work not done.
 expect_size() {
-  local got=$(stat -f %z "$1" 2>/dev/null || echo 0)
+  local got; got=$(stat -f %z "$1" 2>/dev/null || echo 0)
   local want=$(( $2 * 1024 * 1024 ))
   if [ "$got" -ne "$want" ]; then
     echo "  ERROR: $1 is $got bytes, expected $want."

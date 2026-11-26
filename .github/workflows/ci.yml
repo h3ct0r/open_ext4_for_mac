@@ -32,6 +32,17 @@ permissions:
   contents: read
 
 jobs:
+  # shellcheck over every script, actionlint over these workflows -- the same
+  # pinned images `make lint` runs locally. Seconds, on the cheapest runner.
+  lint:
+    name: scripts and workflows lint clean
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck and actionlint
+        run: bash scripts/lint.sh
+
   # Everything that needs nothing but the checkout, a compiler and e2fsprogs.
   core-macos:
     name: offline suites (macOS 26, arm64)

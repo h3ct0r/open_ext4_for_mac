@@ -456,18 +456,9 @@ op_must_fail "an append-only file cannot gain an xattr"     "not permitted" setx
 op "attribute changes are still allowed" chmod /log.txt 640 \
   && ok "an append-only file can still be chmodded"
 
-# ========================================================== read-only guard ==
-echo
-echo "metadata checksum seeds"
+# ============================================================ xattrs absent ==
 new_image ext4_4k
-digest_before=$(sha256 "$IMG")
 
-# A volume whose UUID was changed after creation keeps the checksum seed it was
-# made with, so the seed and the UUID no longer agree. Deriving the seed from
-# the UUID -- which is all lwext4 could do before lwext4 change 0012 -- makes
-# every checksum written to it wrong, and this is the check that says so:
-# without the patch e2fsck reports invalid group descriptor and inode
-# checksums here, nine complaints on the first write.
 # Asking a file for an attribute it does not have is the single most common
 # xattr call macOS makes -- Finder probes com.apple.FinderInfo on everything it
 # touches -- and it has to answer ENOATTR (93). Two bugs made it answer
@@ -506,6 +497,15 @@ xattr_missing /noattr.txt "a file that has one answers ENOATTR for a different n
 got=$("$DUMP" "$IMG" xattr /noattr.txt 2>/dev/null | grep -c "user.present")
 expect_eq "the first xattr on a bare inode is stored, not a crash" "1" "$got"
 
+# ================================================================ csum seed ==
+echo
+echo "metadata checksum seeds"
+# A volume whose UUID was changed after creation keeps the checksum seed it was
+# made with, so the seed and the UUID no longer agree. Deriving the seed from
+# the UUID -- which is all lwext4 could do before lwext4 change 0012 -- makes
+# every checksum written to it wrong, and this is the check that says so:
+# without the patch e2fsck reports invalid group descriptor and inode
+# checksums here, nine complaints on the first write.
 seed_img="$TMP/seed.img"
 cp "$FIX/ext4_uuid_changed.img" "$seed_img"
 "$DUMP" "$seed_img" mkdir /reseeded >/dev/null 2>&1 || bad "could not write to a UUID-changed volume"

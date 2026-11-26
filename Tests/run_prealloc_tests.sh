@@ -110,7 +110,6 @@ new_vol
 "$DUMP" "$IMG" create /a.bin >/dev/null 2>&1
 "$DUMP" "$IMG" prealloc /a.bin 0 131072 >/dev/null 2>&1
 "$DUMP" "$IMG" write /a.bin "$(python3 -c "print('A'*9000)")" >/dev/null 2>&1
-before=$("$DUMP" "$IMG" stat /a.bin 2>/dev/null | sed -n 's/.*alloc[^0-9]*\([0-9]*\).*/\1/p' | head -1)
 ext=$("$DUMP" "$IMG" extents /a.bin 2>/dev/null | head -1)
 grep -q "alloc=131072" <<<"$ext" \
   && ok "writing into preallocated space allocates nothing new" \

@@ -150,7 +150,7 @@ if python3 "$ROOT/Tests/fuzz/ext4_csum.py" --verify --poly 0x82F63B79 \
       "the checker passed with the wrong polynomial, so it checks nothing"
 else
   n=$(grep -c 'BAD ' "$WORK/verify-bad.log")
-  ok "a wrong polynomial disagrees with mke2fs (reported mismatches)"
+  ok "a wrong polynomial disagrees with mke2fs ($n mismatches reported)"
 fi
 
 if [ -x "$STAMPCHECK" ]; then

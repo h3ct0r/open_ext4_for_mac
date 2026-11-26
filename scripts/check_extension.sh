@@ -13,7 +13,6 @@
 # back unapproved.
 set -uo pipefail
 
-BUNDLE_ID="dev.h3ct0r.ext4mac.Ext4FS"
 APP="/Applications/Ext4Mac.app"
 
 step() { printf '  %-34s %s\n' "$1" "$2"; }

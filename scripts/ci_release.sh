@@ -101,6 +101,8 @@ security import "$P12" -k "$KEYCHAIN" -P "$DEVELOPER_ID_P12_PASSWORD" \
   -f pkcs12 -T /usr/bin/codesign -T /usr/bin/security >/dev/null
 rm -f "$P12"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+# Split on purpose: each existing keychain is its own argument.
+# shellcheck disable=SC2046
 security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
 identity="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
 [ -n "$identity" ] || { echo "release: no Developer ID Application identity in the imported .p12"; exit 1; }
