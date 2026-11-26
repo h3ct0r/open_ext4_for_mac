@@ -33,9 +33,21 @@ struct Ext4MacApp {
             ? (launchedByLaunchServices ? "menu" : "status")
             : arguments.removeFirst()
 
+        // `Ext4Mac <verb> --help`. Only `setup` read its own flags; for every
+        // other verb "--help" was taken for the verb's argument -- `unlock
+        // --help` tried to open a device of that name, and `selftest --help`
+        // ran the keychain round trip.
+        if ["--help", "-h"].contains(arguments.first ?? ""),
+           !["help", "-h", "--help"].contains(command) {
+            verbHelp(command)
+        }
+
         switch command {
         case "status":
-            statusSynchronously()
+            // 0 when the extension is enabled, 1 when it is not: a script
+            // asking "is it working?" can read the answer from the exit
+            // status. It was 0 whatever the answer.
+            exit(statusSynchronously())
 
         // Watch for encrypted volumes and ask when one turns up. Never
         // returns; this is the app's main run loop.
@@ -46,10 +58,10 @@ struct Ext4MacApp {
         // the extension is sandboxed, cannot prompt, and would pay for the key
         // derivation once per resource load.
         case "unlock":
-            guard let device = arguments.first else { usage(1) }
+            guard let device = arguments.first else { usage(2) }
             exit(Ext4Unlock.unlock(devicePath: device))
         case "forget":
-            guard let which = arguments.first else { usage(1) }
+            guard let which = arguments.first else { usage(2) }
             if which == "--all" {
                 exit(Ext4Unlock.forgetAll(confirmed: arguments.contains("--yes")))
             }
@@ -65,7 +77,7 @@ struct Ext4MacApp {
         case "events":
             exit(Ext4Events.events(arguments))
         case "mount":
-            guard let device = arguments.first else { usage(1) }
+            guard let device = arguments.first else { usage(2) }
             exit(Ext4Mount.command(device))
 
         // Whether the app starts at login, which is what keeps the FILE SYSTEM
@@ -106,7 +118,7 @@ struct Ext4MacApp {
                 print(on ? "enabled — starts at login" : "disabled — the extension will be missing after a reboot")
                 exit(on ? 0 : 1)
             default:
-                usage(1)
+                usage(2)
             }
             exit(0)
 
@@ -133,9 +145,21 @@ struct Ext4MacApp {
                     print("asked the running Ext4Mac to open the Setup Assistant")
                     exit(0)
                 case .startAgent:
+                    // From a terminal, hand the agent to LaunchServices
+                    // rather than becoming it: run here, the menu-bar agent
+                    // lived in the shell -- tied to the terminal window,
+                    // gone with it, and holding the prompt meanwhile.
+                    if getppid() != 1 && !arguments.contains("--in-place") {
+                        exit(relaunchAgentForSetup())
+                    }
                     Ext4MenuBar.openAssistantOnLaunch = true
                     Ext4MenuBar.run()
                 }
+            }
+            // The relaunch's own way in: an agent with nothing to ask.
+            if arguments == ["--in-place"] {
+                Ext4MenuBar.openAssistantOnLaunch = true
+                Ext4MenuBar.run()
             }
             exit(setupCommand(arguments))
 
@@ -199,7 +223,7 @@ struct Ext4MacApp {
             usage(0)
         default:
             FileHandle.standardError.write("Ext4Mac: unknown command '\(command)'\n".data(using: .utf8)!)
-            usage(1)
+            usage(2)
         }
     }
 
@@ -512,10 +536,17 @@ struct Ext4MacApp {
     }
 
     static func usage(_ code: Int32) -> Never {
-        let text = """
+        print(usageText)
+        exit(code)
+    }
+
+    static let usageText = """
         open_ext4_for_mac — ext2/ext3/ext4 for macOS via FSKit
 
         Ext4Mac                     is the extension installed and enabled?
+                                    (exit status 0 when it is)
+        Ext4Mac status              the same
+        Ext4Mac <command> --help    the lines below about one command
         Ext4Mac unlock /dev/diskN   unlock an encrypted (LUKS) volume
         Ext4Mac forget <uuid|disk>  forget a volume's key again
         Ext4Mac forget --all        list every key this build can see;
@@ -540,20 +571,68 @@ struct Ext4MacApp {
         Or mount anything ext4 with:
           mount -F -t ext4 <disk> <mountpoint>
         """
-        print(text)
-        exit(code)
-    }
 
     /// `FSClient` is async and this entry point is not, because AppKit wants
     /// the main thread and its own run loop. One wait, at the only point that
     /// needs it, is simpler than making the whole program async around it.
-    static func statusSynchronously() {
+    @discardableResult
+    static func statusSynchronously() -> Int32 {
         let done = DispatchSemaphore(value: 0)
-        Task { await status(); done.signal() }
+        final class Answer: @unchecked Sendable { var code: Int32 = 1 }
+        let answer = Answer()
+        Task { answer.code = await status(); done.signal() }
         done.wait()
+        return answer.code
     }
 
-    static func status() async {
+    /// Open the Setup Assistant in an agent of its own, launched the way
+    /// Finder launches the app, and return once it has started.
+    static func relaunchAgentForSetup() -> Int32 {
+        let config = NSWorkspace.OpenConfiguration()
+        config.arguments = ["setup", "--in-place"]
+        config.activates = true
+        config.createsNewApplicationInstance = true
+        let done = DispatchSemaphore(value: 0)
+        final class Failure: @unchecked Sendable { var error: Error? }
+        let failure = Failure()
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL,
+                                           configuration: config) { _, error in
+            failure.error = error
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 30) == .success else {
+            FileHandle.standardError.write("Ext4Mac: the Setup Assistant did not start within 30 s\n".data(using: .utf8)!)
+            return 1
+        }
+        if let error = failure.error {
+            FileHandle.standardError.write("Ext4Mac: could not open the Setup Assistant: \(error.localizedDescription)\n".data(using: .utf8)!)
+            return 1
+        }
+        print("opened the Setup Assistant (Ext4Mac is now running in the menu bar)")
+        return 0
+    }
+
+    /// The lines of the usage text about one verb, or all of it.
+    static func verbHelp(_ verb: String) -> Never {
+        let lines = usageText.split(separator: "\n", omittingEmptySubsequences: false)
+        var out: [Substring] = []
+        var taking = false
+        for line in lines {
+            if line.hasPrefix("Ext4Mac ") || line == "Ext4Mac" {
+                taking = line.split(separator: " ").dropFirst().first.map(String.init) == verb
+            } else if !line.hasPrefix(" ") {
+                taking = false
+            }
+            if taking { out.append(line) }
+        }
+        if out.isEmpty { usage(0) }
+        print(out.joined(separator: "\n"))
+        exit(0)
+    }
+
+    @discardableResult
+    static func status() async -> Int32 {
+        var code: Int32 = 1
         // Line by line, even into a pipe. Captured output is fully buffered
         // by default, so a status that stalled had shown its caller nothing
         // of what it already knew.
@@ -572,6 +651,7 @@ struct Ext4MacApp {
                 print("registers the extension.")
             } else {
                 for module in ours {
+                    if module.isEnabled { code = 0 }
                     print("status: \(module.isEnabled ? "enabled" : "registered but DISABLED")")
                     print("  bundle: \(module.bundleIdentifier)")
                     print("  path:   \(module.url.path)")
@@ -615,5 +695,6 @@ struct Ext4MacApp {
         print("")
         print("Mount manually with:")
         print("  mount -F -t ext4 <disk> <mountpoint>")
+        return code
     }
 }
