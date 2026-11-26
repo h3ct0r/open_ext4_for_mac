@@ -36,12 +36,26 @@ private final class ForegroundPresenter: NSObject, UNUserNotificationCenterDeleg
                                     @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .list, .sound])
     }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        let info = response.notification.request.content.userInfo
+        if let key = info["key"] as? String, let device = info["device"] as? String {
+            DispatchQueue.main.async { Ext4Notifier.onClick?(key, device) }
+        }
+        completionHandler()
+    }
 }
 
 final class Ext4Notifier {
 
     /// The delegate is held weakly by the notification center.
     fileprivate static let presenter = ForegroundPresenter()
+
+    /// What a click on one of these does: (event key, device). Set by the
+    /// menu-bar agent, called on the main queue.
+    nonisolated(unsafe) static var onClick: ((String, String) -> Void)?
 
     private let directory: URL
     private var watched: URL?
@@ -141,6 +155,7 @@ final class Ext4Notifier {
             body += "\n" + advice.replacingOccurrences(of: "\n  ", with: " ")
         }
         content.body = body
+        content.userInfo = ["key": e.key, "device": e.device]
         // One notification per volume: a stick refused at every probe
         // replaces its own notice rather than stacking ten of them.
         let request = UNNotificationRequest(identifier: "volume-\(e.key)", content: content, trigger: nil)

@@ -134,11 +134,11 @@ enum SetupChecklist {
             add(.notifications, .ok, "Ext4Mac may tell you when a volume needs attention")
         case .denied:
             add(.notifications, .missing,
-                "notifications are denied — a locked encrypted volume would be reported only by `Ext4Mac status`",
+                "notifications are denied — a locked encrypted volume would show up only under Recent Issues in the Ext4Mac menu",
                 action: "Open Notification Settings")
         case .notDetermined:
             add(.notifications, .missing,
-                "not asked yet — without notifications, a locked encrypted volume is reported only by `Ext4Mac status`",
+                "not asked yet — without notifications, a locked encrypted volume shows up only under Recent Issues in the Ext4Mac menu",
                 action: "Allow Notifications")
         case .unknown:
             add(.notifications, .warn,

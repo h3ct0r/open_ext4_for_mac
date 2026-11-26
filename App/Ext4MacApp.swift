@@ -82,6 +82,8 @@ struct Ext4MacApp {
         case "mount":
             guard let device = arguments.first else { usage(2) }
             exit(Ext4Mount.command(device))
+        case "disks":
+            exit(Ext4DiskList.command(arguments))
 
         // Whether the app starts at login, which is what keeps the FILE SYSTEM
         // EXTENSION registered.
@@ -405,6 +407,46 @@ struct Ext4MacApp {
         check("showing the icon clears the hidden preference",
               Ext4MenuVisibility.isVisible(in: UserDefaults(suiteName: visibilitySuite)!))
 
+        // What the menu's Disks section says, from made-up disks and records:
+        // the rules, without a disk or a screen.
+        do {
+            let t0 = Date().timeIntervalSince1970
+            func disk(_ bsd: String, kind: String? = "ext4", path: String? = nil, ro: Bool = false,
+                      name: String? = nil) -> Ext4DiskList.Disk {
+                Ext4DiskList.Disk(bsdName: bsd, volumeName: name, volumeUUID: nil, volumeKind: kind,
+                                  mountPath: path, readOnly: ro, model: nil, size: nil, appeared: t0)
+            }
+            func event(_ kind: VolumeEvent.Kind, _ device: String, _ reason: String,
+                       at time: Double) -> VolumeEvent {
+                VolumeEvent(kind: kind, device: device, reason: reason, build: "test", time: time)
+            }
+            let rows = Ext4DiskList.rows(
+                disks: [disk("disk2", path: "/Volumes/A", name: "A"),
+                        disk("disk3", path: "/Volumes/B", ro: true, name: "B"),
+                        disk("disk4", kind: nil),
+                        disk("disk5", kind: nil),
+                        disk("disk6", kind: "apfs", path: "/Volumes/Mac"),
+                        disk("disk7", kind: nil),
+                        disk("disk8", kind: nil)],
+                events: [event(.degradedReadOnly, "disk3", "filesystem uses quotas", at: t0),
+                         event(.refused, "disk4", "superblock geometry is impossible", at: t0 + 1),
+                         event(.refused, "disk5", "an old refusal", at: t0 - 3600),
+                         event(.unformatted, "disk7", "nothing recognisable", at: t0),
+                         event(.refused, "disk8", "encrypted, listed elsewhere", at: t0)],
+                excluding: ["disk8"])
+            let by = Dictionary(uniqueKeysWithValues: rows.map { ($0.bsdName, $0) })
+            check("the disk list: a mounted ext volume is \"mounted\"",
+                  by["disk2"]?.title == "A — mounted" && by["disk2"]?.reason == nil)
+            check("a read-only one says why, from the extension's record",
+                  by["disk3"]?.state == .mountedReadOnly && by["disk3"]?.reason == "filesystem uses quotas")
+            check("a refused one is listed as not mounted, with the extension's reason",
+                  by["disk4"]?.state == .notMounted && by["disk4"]?.reason == "superblock geometry is impossible")
+            check("a record from before the disk arrived is about an earlier disk",
+                  by["disk5"] == nil)
+            check("another filesystem's volume, a blank disk and an encrypted one are not listed here",
+                  by["disk6"] == nil && by["disk7"] == nil && by["disk8"] == nil)
+        }
+
         // A passphrase lives in one of these for as long as argon2id takes to
         // derive from it -- a second or two of deliberately heavy memory
         // traffic, which is exactly when something gets evicted to swap. A
@@ -579,6 +621,8 @@ struct Ext4MacApp {
         Ext4Mac setup               open the Setup Assistant
         Ext4Mac setup --check       the first-run checklist: what is still
                                     missing before ext4 volumes will mount
+        Ext4Mac disks               the ext disks attached now: mounted, mounted
+                                    read-only, or not mounted -- and why
         Ext4Mac mount /dev/diskN    mount a volume whose key is stored
         Ext4Mac menu                watch for encrypted volumes and ask
         Ext4Mac menu-bar [show|hide|status]

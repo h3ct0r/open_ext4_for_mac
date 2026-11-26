@@ -61,6 +61,9 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Keyed by BSD name, which is the one thing DiskArbitration always gives
     /// us and the one thing `mount` takes.
     private var volumes: [String: EncryptedVolume] = [:]
+    /// Every disk DiskArbitration has told us about, for the Disks section:
+    /// plain ext disks are listed from here, encrypted ones from `volumes`.
+    private var allDisks: [String: Ext4DiskList.Disk] = [:]
     /// Volumes we have already offered to unlock, so that a disk which
     /// reappears -- or a mount attempt that fails and retries -- does not put
     /// the same panel up again and again.
@@ -119,6 +122,12 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         self.session = session
         DASessionScheduleWithRunLoop(session, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+
+        // Clicking a notification did nothing. A locked disk's opens the
+        // passphrase prompt; any other opens the full record.
+        Ext4Notifier.onClick = { [weak self] key, device in
+            MainActor.assumeIsolated { self?.notificationClicked(key: key, device: device) }
+        }
 
         let context = Unmanaged.passUnretained(self).toOpaque()
         DARegisterDiskAppearedCallback(session, nil, { disk, context in
@@ -262,6 +271,8 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let volumeName: String?
         let volumeUUID: String?
         let isMounted: Bool
+        /// The same disk as the Disks section of the menu sees it.
+        let disk: Ext4DiskList.Disk
     }
 
     private nonisolated static func describe(_ disk: DADisk) -> Snapshot {
@@ -278,11 +289,13 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let raw = description[kDADiskDescriptionVolumeUUIDKey as String] {
             uuid = (CFUUIDCreateString(kCFAllocatorDefault, (raw as! CFUUID)) as String).lowercased()
         }
-        return Snapshot(bsdName: bsd, volumeName: name, volumeUUID: uuid, isMounted: path != nil)
+        return Snapshot(bsdName: bsd, volumeName: name, volumeUUID: uuid, isMounted: path != nil,
+                        disk: Ext4DiskList.disk(from: description))
     }
 
     private func diskAppeared(_ snapshot: Snapshot) {
         guard !snapshot.bsdName.isEmpty else { return }
+        allDisks[snapshot.bsdName] = snapshot.disk
         // Ours by name while it is locked -- the probe calls it "LUKSn
         // Encrypted Volume" -- and by UUID once it is not: with a key stored,
         // the probe names it after the filesystem inside, and a labelled one
@@ -290,7 +303,13 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // the container's, so a stored key is the test.
         let named = LUKSVolumeName.matches(snapshot.volumeName)
         let keyed = !named && (snapshot.volumeUUID.map { Ext4Unlock.isUnlocked(uuid: $0) } ?? false)
-        guard named || keyed else { return }
+        guard named || keyed else {
+            // Not encrypted. If it is an ext disk the Disks section shows it.
+            if Ext4DiskList.isExt(snapshot.disk.volumeKind) || snapshot.disk.mountPath == nil {
+                rebuildMenu()
+            }
+            return
+        }
 
         var volume = EncryptedVolume(bsdName: snapshot.bsdName,
                                      displayName: keyed
@@ -325,6 +344,7 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // here, and the event it wrote may have landed between two watch
         // events.
         notifier?.check()
+        if !snapshot.bsdName.isEmpty { allDisks[snapshot.bsdName] = snapshot.disk }
         guard var known = volumes[snapshot.bsdName] else {
             diskAppeared(snapshot)
             return
@@ -335,6 +355,7 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func diskDisappeared(_ bsdName: String) {
+        allDisks.removeValue(forKey: bsdName)
         if let gone = volumes.removeValue(forKey: bsdName), let uuid = gone.uuid {
             // Ask again next time this volume turns up: a disk being unplugged
             // and plugged back in is exactly when someone expects to be asked.
@@ -350,10 +371,19 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panelIsUp = true
         defer { panelIsUp = false }
 
+        // Which disk this is, in terms a person recognises -- the drive's model
+        // and size -- and what saying yes will leave behind. It named the
+        // volume by UUID and device node, and never said the key is kept.
+        let hardware = allDisks[volume.bsdName].flatMap(Ext4DiskList.describeHardware)
         let alert = NSAlert()
-        alert.messageText = "Unlock \(volume.displayName)?"
-        alert.informativeText = volume.uuid.map { "Volume \($0) on /dev/\(volume.bsdName)." }
-            ?? "On /dev/\(volume.bsdName)."
+        alert.messageText = hardware.map { "Unlock the encrypted disk “\($0)”?" }
+            ?? "Unlock \(volume.displayName)?"
+        alert.informativeText = """
+            \(volume.displayName) on /dev/\(volume.bsdName).
+
+            Ext4Mac keeps this disk's key in your keychain, so it mounts without \
+            asking next time. Choose Forget Key in the Ext4Mac menu to undo that.
+            """
         alert.addButton(withTitle: "Unlock")
         alert.addButton(withTitle: "Cancel")
 
@@ -380,13 +410,21 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task.detached(priority: .userInitiated) {
             let result = Ext4Unlock.store(passphrase: passphrase, devicePath: device)
             await MainActor.run {
-                progress.close()
                 switch result {
                 case .success(let (_, where_)):
                     appLog.info("unlocked \(volume.bsdName, privacy: .public); mounting")
-                    self.warnIfPlaintext(where_)
-                    self.mount(bsdName: volume.bsdName)
+                    // The window stays up through the mount, which replays the
+                    // journal and can take a while: it closed after the key
+                    // was derived, and then nothing at all happened on screen
+                    // for up to a minute.
+                    Self.setProgressMessage(progress, "Mounting \(volume.displayName)…")
+                    self.mount(bsdName: volume.bsdName, uuid: volume.uuid) {
+                        progress.close()
+                        self.warnIfPlaintext(where_)
+                    }
+                    return
                 case .failure(let why):
+                    progress.close()
                     // The volume may simply have a different passphrase; let
                     // them try again rather than needing a replug.
                     if let uuid = volume.uuid { self.asked.remove(uuid) }
@@ -416,18 +454,42 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Mount, off the main thread: DiskArbitration answers on a run loop and
     /// the reply can take as long as a journal replay does.
-    private func mount(bsdName: String) {
+    private func mount(bsdName: String, uuid: String? = nil,
+                       then done: (@MainActor () -> Void)? = nil) {
         Task.detached(priority: .userInitiated) {
             let outcome = Ext4Mount.mount(bsdName: bsdName)
+            let path = Ext4DiskList.mountPoint(of: bsdName)
             await MainActor.run {
+                done?()
                 switch outcome {
                 case .mounted:
                     appLog.info("mounted \(bsdName, privacy: .public)")
+                    // Show it: a mount that succeeds silently looks exactly
+                    // like one that did nothing.
+                    if let path {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                    }
                 case .noSuchDisk:
                     appLog.error("no such disk: \(bsdName, privacy: .public)")
+                    self.report("Could not mount the volume",
+                                "/dev/\(bsdName) is no longer attached.")
                 case .refused(let why):
                     appLog.error("mount refused: \(why, privacy: .public)")
-                    self.report("Could not mount the volume", why)
+                    // DiskArbitration's answer is a status code ("status
+                    // 49232") or a sentence about some other layer. The
+                    // extension wrote down its own reason; say that.
+                    let event = VolumeEventStore.directory(insideSandbox: false).flatMap { dir in
+                        VolumeEventStore.all(in: dir).first {
+                            ($0.device == bsdName || ($0.uuid != nil && $0.uuid == uuid))
+                            && $0.time > Date().timeIntervalSince1970 - 300
+                        }
+                    }
+                    if let event {
+                        self.report(Ext4Notifier.title(for: event),
+                                    event.reason + (Ext4Events.advice(for: event).map { "\n\n" + $0 } ?? ""))
+                    } else {
+                        self.report("Could not mount the volume", why)
+                    }
                 }
                 self.rebuildMenu()
             }
@@ -467,13 +529,27 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        // Every ext disk attached, not only the encrypted ones: mounted,
+        // mounted read-only and why, or not mounted and why. A plain ext4
+        // stick used to be absent from this menu altogether -- no eject, no
+        // word that it was read-only, and nothing but macOS's "not readable"
+        // when the extension refused it.
+        let events = VolumeEventStore.directory(insideSandbox: false)
+            .map { VolumeEventStore.all(in: $0) } ?? []
+        let plain = Ext4DiskList.rows(disks: Array(allDisks.values), events: events,
+                                      excluding: Set(volumes.keys))
+        for row in plain {
+            let item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
+            item.submenu = submenu(for: row)
+            menu.addItem(item)
+        }
+
         if volumes.isEmpty {
-            // "No encrypted volumes attached" read as "Ext4Mac does not see
-            // my disk" to anyone holding a plain ext4 stick, which mounts by
-            // itself and is never listed here.
-            let item = menu.addItem(withTitle: "No locked encrypted disks",
-                                    action: nil, keyEquivalent: "")
-            item.isEnabled = false
+            if plain.isEmpty {
+                let item = menu.addItem(withTitle: "No ext disks attached",
+                                        action: nil, keyEquivalent: "")
+                item.isEnabled = false
+            }
         } else {
             for volume in volumes.values.sorted(by: { $0.bsdName < $1.bsdName }) {
                 let unlocked = volume.uuid.map { Ext4Unlock.isUnlocked(uuid: $0) } ?? false
@@ -502,11 +578,14 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         login.state = Ext4Setup.loginItemEnabled() ? .on : .off
         menu.addItem(login)
 
-        let visibility = NSMenuItem(title: "Show Menu Bar Icon",
+        // Said as what it does. This menu is only reachable while the icon is
+        // showing, so "Show Menu Bar Icon" was always ticked and clicking it
+        // hid the icon; and the way back named a command that is not on
+        // anybody's PATH.
+        let visibility = NSMenuItem(title: "Hide Menu Bar Icon",
                                     action: #selector(toggleMenuBarVisibility), keyEquivalent: "")
         visibility.target = self
-        visibility.state = statusItem.isVisible ? .on : .off
-        visibility.toolTip = "To show the icon again, reopen Ext4Mac or run Ext4Mac menu-bar show."
+        visibility.toolTip = "Ext4Mac keeps watching for disks. Open Ext4Mac from Applications to show the icon again."
         menu.addItem(visibility)
 
         let quit = NSMenuItem(title: "Quit Ext4Mac", action: #selector(quit), keyEquivalent: "q")
@@ -545,6 +624,95 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return menu
     }
 
+    /// One plain ext disk: what it is, why it is in the state it is in, and
+    /// what can be done about it from here.
+    private func submenu(for row: Ext4DiskList.Row) -> NSMenu {
+        let menu = NSMenu()
+        var heading = "/dev/\(row.bsdName)"
+        if let disk = allDisks[row.bsdName], let hw = Ext4DiskList.describeHardware(disk) {
+            heading += " — \(hw)"
+        }
+        menu.addItem(withTitle: heading, action: nil, keyEquivalent: "").isEnabled = false
+        if let reason = row.reason {
+            let line = menu.addItem(withTitle: Self.shortened(reason), action: nil, keyEquivalent: "")
+            line.isEnabled = false
+            line.toolTip = reason
+        }
+        menu.addItem(.separator())
+        if let path = row.mountPath {
+            let show = NSMenuItem(title: "Show in Finder", action: #selector(showInFinder(_:)), keyEquivalent: "")
+            show.target = self
+            show.representedObject = path
+            menu.addItem(show)
+        }
+        if row.event != nil {
+            let what = NSMenuItem(title: "What Happened…", action: #selector(whatHappened(_:)), keyEquivalent: "")
+            what.target = self
+            what.representedObject = row.bsdName
+            menu.addItem(what)
+        }
+        let eject = NSMenuItem(title: "Eject", action: #selector(ejectChosen(_:)), keyEquivalent: "")
+        eject.target = self
+        eject.representedObject = row.bsdName
+        menu.addItem(eject)
+        return menu
+    }
+
+    private static func shortened(_ text: String, to limit: Int = 90) -> String {
+        text.count <= limit ? text : String(text.prefix(limit - 1)) + "…"
+    }
+
+    @objc private func showInFinder(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    @objc private func whatHappened(_ sender: NSMenuItem) {
+        guard let bsd = sender.representedObject as? String else { return }
+        let events = VolumeEventStore.directory(insideSandbox: false)
+            .map { VolumeEventStore.all(in: $0) } ?? []
+        guard let row = Ext4DiskList.rows(disks: Array(allDisks.values), events: events)
+                .first(where: { $0.bsdName == bsd }),
+              let event = row.event else { return }
+        showEvent(event)
+    }
+
+    /// One event, in full, with the advice -- and a way to copy it, because
+    /// this is what goes into a bug report.
+    private func showEvent(_ event: VolumeEvent) {
+        let alert = NSAlert()
+        alert.messageText = Ext4Notifier.title(for: event)
+        alert.informativeText = Ext4Events.describe(event)
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Copy")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(Ext4Events.describe(event), forType: .string)
+        }
+    }
+
+    /// Eject the whole disk the volume is on, and say who is holding it when
+    /// that fails -- `diskutil` names the process, which is the one fact a
+    /// person needs ("in use by Preview").
+    @objc private func ejectChosen(_ sender: NSMenuItem) {
+        guard let bsd = sender.representedObject as? String else { return }
+        let whole = bsd.range(of: #"^disk[0-9]+"#, options: .regularExpression)
+            .map { String(bsd[$0]) } ?? bsd
+        Task.detached(priority: .userInitiated) {
+            let out = Shell.run("/usr/sbin/diskutil", ["eject", whole], deadline: 60)
+            await MainActor.run {
+                if out.status != 0 {
+                    let said = (out.stdout + "\n" + out.stderr)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.report("Could not eject /dev/\(whole)",
+                                said.isEmpty ? "diskutil gave no reason." : said)
+                }
+                self.rebuildMenu()
+            }
+        }
+    }
+
     /// The last ten things the extension had to say, newest first. Read
     /// from the file every time the menu is built: it is a few kilobytes,
     /// and a menu that caches it is a menu that is wrong after a replug.
@@ -556,16 +724,43 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(withTitle: "No recent issues", action: nil, keyEquivalent: "").isEnabled = false
             return menu
         }
-        for event in recent {
-            let item = NSMenuItem(title: Ext4Events.oneLine(event), action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            item.toolTip = Ext4Events.describe(event)
+        // In words, and each one opens: these rows were the raw log line --
+        // "degradedReadOnly" -- greyed out, ending in a command that is not
+        // on anybody's PATH.
+        let stamp = DateFormatter()
+        stamp.dateStyle = .short
+        stamp.timeStyle = .short
+        stamp.doesRelativeDateFormatting = true
+        recentShown = Array(recent)
+        for (i, event) in recent.enumerated() {
+            let when = stamp.string(from: Date(timeIntervalSince1970: event.time))
+            let item = NSMenuItem(title: "\(Ext4Notifier.title(for: event)) — \(when)",
+                                  action: #selector(recentChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.toolTip = event.reason
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Details: Ext4Mac last-error <disk>", action: nil,
-                     keyEquivalent: "").isEnabled = false
         return menu
+    }
+
+    /// What the Recent Issues submenu was built from, so a click can find it.
+    private var recentShown: [VolumeEvent] = []
+
+    private func notificationClicked(key: String, device: String) {
+        if let volume = volumes[device] ?? volumes.values.first(where: { $0.uuid == key }),
+           let uuid = volume.uuid, !Ext4Unlock.isUnlocked(uuid: uuid) {
+            promptToUnlock(volume)
+            return
+        }
+        guard let dir = VolumeEventStore.directory(insideSandbox: false),
+              let event = VolumeEventStore.latest(forKey: key, in: dir) else { return }
+        showEvent(event)
+    }
+
+    @objc private func recentChosen(_ sender: NSMenuItem) {
+        guard recentShown.indices.contains(sender.tag) else { return }
+        showEvent(recentShown[sender.tag])
     }
 
     @objc private func unlockChosen(_ sender: NSMenuItem) {
@@ -605,6 +800,10 @@ final class Ext4MenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     // MARK: - Small UI helpers
+
+    private static func setProgressMessage(_ window: NSWindow, _ message: String) {
+        (window.contentView?.subviews.first { $0 is NSTextField } as? NSTextField)?.stringValue = message
+    }
 
     private func beginProgress(_ message: String) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 90),

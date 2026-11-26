@@ -11,7 +11,12 @@ headings to be edited into one.
 
 ### Added
 
-- A persistent **Show Menu Bar Icon** preference. Hiding the icon keeps the
+- **Every ext disk is in the menu**, not only encrypted ones: *mounted*,
+  *mounted read-only* with the reason, or *not mounted* with the extension's
+  own reason, each with Show in Finder, Eject (which names what is holding a
+  busy disk) and What Happened… with a Copy button. `Ext4Mac disks` prints
+  the same list.
+- A persistent **Hide Menu Bar Icon** preference. Hiding the icon keeps the
   background agent running; reopen the running app or use `menu-bar show` to
   restore it. `menu-bar hide` and `menu-bar status` are also available.
 
@@ -21,6 +26,14 @@ headings to be edited into one.
   Volumes with quotas, project quotas or fs-verity -- which mount read-only
   -- gave "no mountable file systems" and the "not readable" dialog; only
   `mount -F` from a terminal worked. They mount by themselves, read-only.
+- Unlocking an encrypted disk from the menu showed nothing between the key
+  being derived and the volume appearing, said nothing on success, and
+  reported a failed mount as a DiskArbitration status code. The progress
+  window stays up through the mount, the volume opens in Finder, and a
+  failure gives the extension's own reason and advice.
+- Clicking a notification did nothing; a locked disk's now opens the
+  passphrase prompt, any other the full record. Recent Issues shows each
+  event in words, and opens it.
 - Moving a directory into another directory corrupted the volume when that
   directory was not htree-indexed -- the usual case for one Linux made:
   its ".." was rewritten without its block's metadata checksum, so e2fsck
@@ -113,6 +126,8 @@ headings to be edited into one.
   every command. `Ext4Mac setup` run from Terminal opens the assistant in
   its own menu-bar agent instead of turning the terminal into one, and
   `unlock` says how to mount the disk it just unlocked.
+- The passphrase prompt names the drive by its model and size, and says the
+  key is kept in the keychain until Forget Key.
 - A wrong passphrase offers Try Again. While the extension is not switched
   on, the menu says ext4 disks will not mount and carries the item that opens
   System Settings. Opening the app while it is already running opens the

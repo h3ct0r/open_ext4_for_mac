@@ -80,7 +80,7 @@ Walking it on a fresh user account, which no test suite can do, is
 | **ext2, ext3, ext4** | mount, read and write; volumes written on macOS read back byte-for-byte on Linux |
 | **Journal** | replayed before any read-write mount; an unreplayed log is never written over |
 | **LUKS1 and LUKS2** | `aes-xts-plain64`; PBKDF2 and Argon2; unlock from the menu bar or `Ext4Mac unlock`; the passphrase never enters the sandboxed extension |
-| **Formatting** | `newfs_fskit -t ext4 /dev/diskN`, or Disk Utility's Erase menu after `sudo make install-diskutil` — disk images and physical disks alike |
+| **Formatting** | Disk Utility's Erase menu, once the Setup Assistant has added ext2/3/4 to it, or `newfs_fskit -t ext4 /dev/diskN` — disk images and physical disks alike |
 | **Files** | extended attributes, hard links, symlinks, rename, preallocation; `chattr +i` / `+a` honoured as `uchg` / `uappnd` |
 | **Refused by name** | `bigalloc`, `inline_data`, `meta_bg`, `casefold`, `large_dir`, `ea_inode`, fscrypt, compression, external journals — each with a message that says which |
 | **Read-only** | `quota`, `project`, `verity`, any unknown RO_COMPAT bit, and read-only media |
@@ -126,8 +126,8 @@ against the driver's own table on every test run, so it cannot drift.
 
 | symptom | do this |
 |---|---|
-| "The disk you inserted was not readable" | `Ext4Mac last-error /dev/diskN` — it says whether the volume is locked, refused, damaged or degraded, and why |
-| The extension shows *disabled*, or mounts fail with "Unable to invoke task" | Approve it in System Settings (path above), then `make check-extension` |
+| "The disk you inserted was not readable" | Open the Ext4Mac menu: the disk is listed with why it did not mount, and **What Happened…** has the whole record. From a terminal: `/Applications/Ext4Mac.app/Contents/MacOS/Ext4Mac last-error /dev/diskN` |
+| The extension shows *disabled*, or mounts fail with "Unable to invoke task" | Approve it in System Settings (path above). The Ext4Mac menu's first line says whether it is on |
 | Nothing mounts and Paragon ExtFS is installed | Its driver wins the probe. Disable it. |
 
 More in [docs/INSTALL.md](docs/INSTALL.md).

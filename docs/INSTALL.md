@@ -125,9 +125,14 @@ extension is not approved yet.
 ## 4. Plug in a disk
 
 An ext2, ext3 or ext4 disk mounts by itself and appears in Finder under its
-own label. Encrypted (LUKS) disks show up as *LUKS Encrypted Volume* and the
-menu-bar icon asks for the passphrase; after that the volume mounts by
-itself every time, under the name of the filesystem inside.
+own label. Encrypted (LUKS) disks show up as *LUKS2 Encrypted Volume* (or
+LUKS1) and the menu-bar icon asks for the passphrase; after that the volume
+mounts by itself every time, under the name of the filesystem inside.
+
+Every ext disk attached is listed in the Ext4Mac menu: *mounted*, *mounted
+read-only* with the reason, or *not mounted* with the reason, each with
+**Show in Finder**, **Eject** and, when there is a record, **What
+Happened…**.
 
 <!-- screenshot: docs/images/luks-prompt.png -->
 
@@ -139,7 +144,11 @@ in [ENVELOPE.md](ENVELOPE.md#the-barrier-what-this-driver-cannot-promise).
 ## When it looks broken
 
 Every one of these looks like "the disk is not readable" from the outside.
-They are told apart in one command:
+The Ext4Mac menu lists the disk with the reason, and **What Happened…** shows
+the whole record with a Copy button for a bug report. From a terminal, the
+same thing is one command (`Ext4Mac` here is
+`/Applications/Ext4Mac.app/Contents/MacOS/Ext4Mac`, which is not on your
+PATH):
 
 ```bash
 Ext4Mac last-error /dev/disk6        # or the volume's UUID
@@ -173,14 +182,16 @@ Other things that produce the same symptom:
 
 ## Upgrading
 
-Replace the app in `/Applications` with the new one and open it once. Expect
+Quit Ext4Mac from its menu first (**Quit Ext4Mac**): opening the new copy
+while the old one runs only brings the old one forward. Then replace the app
+in `/Applications` with the new one and open it once. Expect
 to approve the extension again: replacing the whole bundle changes every
 file's identity and macOS treats it as a new extension. Volumes mounted by
 the old version keep being served by it until you eject and replug them.
 
 An upgrade that loses the approval is what the Setup Assistant is for: it
-opens by itself on the next launch, at the approval step, and closes again
-when the switch is back on. If macOS has forgotten the module entirely — an
+opens by itself on the next launch, and its approval step watches for the
+switch and says when it is back on. If macOS has forgotten the module entirely — an
 empty File System Extensions list rather than an unlit switch — opening
 Ext4Mac from `/Applications` re-registers it, and the assistant says which of
 the two happened.
@@ -202,9 +213,11 @@ bundle under `/Library/Filesystems`, and the retired barrier daemon if an
 older build left one.
 
 If you only have the DMG and no checkout: eject your ext volumes, run
-`Ext4Mac forget --all --yes` and `Ext4Mac login-item off`, then delete
-`/Applications/Ext4Mac.app`. The two containers under
-`~/Library/Containers/dev.h3ct0r.ext4mac*` can go too.
+`Ext4Mac forget --all --yes` and `Ext4Mac login-item off`, choose **Quit
+Ext4Mac** from its menu, then delete `/Applications/Ext4Mac.app`. The two
+containers under `~/Library/Containers/dev.h3ct0r.ext4mac*` can go too. If
+you added ext2/3/4 to Disk Utility, remove that as well:
+`sudo rm -rf /Library/Filesystems/ext4.fs`.
 
 ## Command reference
 
@@ -212,7 +225,8 @@ If you only have the DMG and no checkout: eject your ext volumes, run
 
 | verb | |
 |---|---|
-| `status` | extension state; every volume with something to report |
+| `status` | extension state; every volume with something to report (exits 0 only when the extension is enabled) |
+| `disks` | every ext disk attached: mounted, mounted read-only, or not mounted, and why |
 | `last-error <disk\|uuid>` | why a disk did not mount, and what to do |
 | `events [n]` | the last *n* events across all volumes |
 | `unlock <disk>` | prompt for a passphrase; keep the master key in the keychain |
@@ -225,11 +239,11 @@ If you only have the DMG and no checkout: eject your ext volumes, run
 
 ## Hide or show the menu-bar icon
 
-Uncheck **Show Menu Bar Icon** in the Ext4Mac menu to hide the icon while
+Choose **Hide Menu Bar Icon** in the Ext4Mac menu to hide the icon while
 background monitoring and encrypted-volume prompts keep running. This
 preference is remembered across restarts and does not change Open at Login.
 
-Reopen the running Ext4Mac app from Finder or Spotlight to restore the icon.
+Open Ext4Mac again from Applications, Finder or Spotlight to restore the icon.
 You can also change the saved preference and update a running agent from Terminal:
 
 ```bash

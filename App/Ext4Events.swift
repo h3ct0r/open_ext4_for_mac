@@ -187,7 +187,7 @@ enum Ext4Events {
         advice(kind: e.kind, reason: e.reason, device: e.device)
     }
 
-    private static func advice(kind: VolumeEvent.Kind, reason: String, device: String) -> String? {
+    static func advice(kind: VolumeEvent.Kind, reason: String, device: String) -> String? {
         let damaged = reason.contains("e2fsck") || reason.contains("damaged")
                    || reason.contains("impossible") || reason.contains("checksum")
         let journal = reason.contains("journal") || reason.contains("replay")
