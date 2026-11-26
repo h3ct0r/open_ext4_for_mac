@@ -1,3 +1,8 @@
+//
+//  Ext4MenuVisibility.swift
+//  SPDX-License-Identifier: GPL-3.0-or-later
+//
+
 import Foundation
 
 /// Shared by the CLI and agent; hiding the icon never stops disk monitoring.
@@ -35,6 +40,6 @@ enum Ext4MenuVisibility {
 
     private static func usage() -> Int32 {
         FileHandle.standardError.write(Data("Usage: Ext4Mac menu-bar [show|hide|status]\n".utf8))
-        return 1
+        return 2      // a wrong command line, as for every other command
     }
 }
