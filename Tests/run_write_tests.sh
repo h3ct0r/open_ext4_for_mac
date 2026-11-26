@@ -682,6 +682,66 @@ else
 fi
 IMG="$stale_img"; fsck_clean "after sparse and partial writes" && ok "e2fsck clean after sparse and partial writes"
 
+# ============================================================ shared xattrs ==
+echo
+echo "an attribute block more than one file points at"
+# Linux stores identical attribute sets once: files with the same SELinux
+# label or ACL, or copied with their attributes, share one block whose
+# h_refcount counts them. Nothing this driver writes is shared, so no suite
+# had one -- and each thing it did to one was wrong: deleting a sharer freed
+# the block under the others, setting an attribute on one crashed, and
+# removing one left both blocks failing their checksums. Built with debugfs,
+# as Linux would have left it; e2fsck agrees it is clean before anything runs.
+shared_img="$TMP/shared.img"
+make_shared() {
+  rm -f "$shared_img"; dd if=/dev/zero of="$shared_img" bs=1024 count=4096 2>/dev/null
+  mke2fs -q -F -t ext4 -b 1024 -I 128 "$shared_img" >/dev/null 2>&1 || return 1
+  local f acl blocks
+  for f in a b c; do
+    echo "$f" > "$TMP/$f.txt"
+    debugfs -w -R "write $TMP/$f.txt $f" "$shared_img" >/dev/null 2>&1
+  done
+  debugfs -w -R "ea_set /a user.foo bar" "$shared_img" >/dev/null 2>&1
+  acl=$(debugfs -R "stat /a" "$shared_img" 2>/dev/null | sed -n 's/.*File ACL: \([0-9]*\).*/\1/p')
+  blocks=$(debugfs -R "stat /a" "$shared_img" 2>/dev/null | sed -n 's/.*Blockcount: \([0-9]*\).*/\1/p')
+  [ -n "$acl" ] && [ "$acl" != 0 ] || return 1
+  for f in b c; do
+    debugfs -w -R "sif /$f file_acl $acl" "$shared_img" >/dev/null 2>&1
+    debugfs -w -R "sif /$f blocks $blocks" "$shared_img" >/dev/null 2>&1
+  done
+  # h_refcount 1 -> 3, and the block checksum that covers it, with the
+  # project's own stamper.
+  python3 - "$ROOT" "$shared_img" "$acl" <<'PYEOF'
+import sys, struct
+sys.path.insert(0, sys.argv[1] + "/Tests/fuzz")
+import ext4_csum as E
+img, blk = sys.argv[2], int(sys.argv[3])
+d = bytearray(open(img, "rb").read()); L = E.Layout(d); o = blk * L.block_size
+E.p32(d, o + 4, 3)
+if L.has_metadata_csum:
+    E.p32(d, o + 16, 0)
+    crc = L.crc.crc32c(L.crc.crc32c(L.csum_seed, struct.pack("<Q", blk)), d[o:o + L.block_size])
+    E.p32(d, o + 16, crc)
+open(img, "wb").write(d)
+PYEOF
+  e2fsck -fn "$shared_img" >/dev/null 2>&1
+}
+if make_shared; then
+  ok "three files share one attribute block, and e2fsck calls it clean"
+  IMG="$shared_img"
+  op "rm a sharer"        rm /a && ok "deleting one of them leaves the block to the others"
+  expect_eq "the others still read the attribute" "bar" "$("$DUMP" "$IMG" getxattr /b user.foo 2>/dev/null | tail -1)"
+  make_shared; IMG="$shared_img"
+  op "setxattr on a sharer" setxattr /b user.foo CHANGED && ok "setting it on one gives that one its own copy"
+  expect_eq "the one that changed reads the new value" "CHANGED" "$("$DUMP" "$IMG" getxattr /b user.foo 2>/dev/null | tail -1)"
+  expect_eq "and the others keep theirs"               "bar"     "$("$DUMP" "$IMG" getxattr /c user.foo 2>/dev/null | tail -1)"
+  make_shared; IMG="$shared_img"
+  op "rmxattr on a sharer" rmxattr /c user.foo && ok "removing it from one leaves both blocks sound"
+  expect_eq "the others still have it" "bar" "$("$DUMP" "$IMG" getxattr /a user.foo 2>/dev/null | tail -1)"
+else
+  bad "three files share one attribute block, and e2fsck calls it clean" "the fixture could not be built"
+fi
+
 # ==================================================================== report ==
 echo
 echo "─────────────────────────────────"

@@ -967,20 +967,80 @@ Finish:
  *
  * @return Error code
  */
+/**@brief Let go of the inode's attribute block: free it, or leave it to the
+ *        other inodes that share it.
+ *
+ * Linux stores identical attribute sets once. Files with the same SELinux
+ * label, the same ACL, or copied with their attributes point at one block
+ * whose h_refcount says how many of them there are, and each counts the
+ * block in its own i_blocks. lwext4 freed the block whenever any one of them
+ * let go -- deleting one such file returned the block to the allocator while
+ * the others still pointed at it, the next file created took it, and their
+ * attributes became that file's data (e2fsck: "Extended attribute block has
+ * reference count 3, should be 2", then "bad extended attribute block" once
+ * it was reused).
+ *
+ * A block with other owners loses one reference and keeps its place. The
+ * count is trusted only when the block reads and carries the attribute
+ * magic; anything else is freed as before, which is what an unshared block
+ * always was.
+ *
+ * @param inode_ref the inode letting go; its file_acl is cleared
+ * @return standard error code */
+int ext4_xattr_release_block(struct ext4_inode_ref *inode_ref)
+{
+	struct ext4_fs *fs = inode_ref->fs;
+	struct ext4_sblock *sb = &fs->sb;
+	ext4_fsblk_t xattr_block = ext4_inode_get_file_acl(inode_ref->inode, sb);
+	struct ext4_block block;
+	bool shared = false;
+	int rc;
+
+	if (!xattr_block)
+		return EOK;
+
+	if (ext4_trans_block_get(fs->bdev, &block, xattr_block) == EOK) {
+		struct ext4_xattr_header *header = EXT4_XATTR_BHDR(&block);
+		uint32_t refs = to_le32(header->h_refcount);
+
+		if (to_le32(header->h_magic) == EXT4_XATTR_MAGIC && refs > 1) {
+			header->h_refcount = to_le32(refs - 1);
+			ext4_xattr_set_block_checksum(inode_ref, xattr_block,
+						      header);
+			ext4_trans_set_block_dirty(block.buf);
+			shared = true;
+		}
+		ext4_block_set(fs->bdev, &block);
+	}
+
+	ext4_inode_set_file_acl(inode_ref->inode, sb, 0);
+	inode_ref->dirty = true;
+
+	if (shared) {
+		/* The block stays allocated; only this inode's share of it
+		 * in i_blocks goes. */
+		uint64_t ino_blocks =
+		    ext4_inode_get_blocks_count(sb, inode_ref->inode);
+		uint32_t per_block =
+		    ext4_sb_get_block_size(sb) / EXT4_INODE_BLOCK_SIZE;
+
+		if (ino_blocks >= per_block)
+			ext4_inode_set_blocks_count(sb, inode_ref->inode,
+						    ino_blocks - per_block);
+		return EOK;
+	}
+
+	rc = ext4_balloc_free_block(inode_ref, xattr_block);
+	return rc;
+}
+
 static void ext4_xattr_try_free_block(struct ext4_inode_ref *inode_ref)
 {
-	ext4_fsblk_t xattr_block;
-	xattr_block =
-	    ext4_inode_get_file_acl(inode_ref->inode, &inode_ref->fs->sb);
 	/*
-	 * Free the xattr block used by the inode when there is one.
+	 * Free the xattr block used by the inode when there is one --
+	 * or give up this inode's reference to one that is shared.
 	 */
-	if (xattr_block) {
-		ext4_inode_set_file_acl(inode_ref->inode, &inode_ref->fs->sb,
-					0);
-		ext4_balloc_free_block(inode_ref, xattr_block);
-		inode_ref->dirty = true;
-	}
+	(void)ext4_xattr_release_block(inode_ref);
 }
 
 /*
@@ -1284,11 +1344,37 @@ static int ext4_xattr_copy_new_block(struct ext4_inode_ref *inode_ref,
 		 * by one
 		 */
 		header->h_refcount = to_le32(to_le32(header->h_refcount) - 1);
+		/* The count is inside what the checksum covers: without this
+		 * the block every OTHER sharer still uses was left failing
+		 * its checksum ("passes checks, but checksum does not match
+		 * block"). */
+		ext4_xattr_set_block_checksum(inode_ref, block->lb_id, header);
 		ext4_trans_set_block_dirty(block->buf);
 		ext4_trans_set_block_dirty(new_block->buf);
 
 		header = EXT4_XATTR_BHDR(new_block);
 		header->h_refcount = to_le32(1);
+		/* Stamped for its own block number here, so the copy is valid
+		 * even on a path that changes nothing else in it; the callers
+		 * stamp it again after their edit. */
+		ext4_xattr_set_block_checksum(inode_ref, xattr_block, header);
+
+		/* This inode already counted the shared block in i_blocks, and
+		 * the allocation above has just counted the copy: one block
+		 * replaced another, so take the extra back ("i_blocks is 6,
+		 * should be 4"). */
+		{
+			struct ext4_sblock *sb = &fs->sb;
+			uint64_t ino_blocks =
+			    ext4_inode_get_blocks_count(sb, inode_ref->inode);
+			uint32_t per_block = ext4_sb_get_block_size(sb) /
+					     EXT4_INODE_BLOCK_SIZE;
+
+			if (ino_blocks >= per_block)
+				ext4_inode_set_blocks_count(
+				    sb, inode_ref->inode,
+				    ino_blocks - per_block);
+		}
 
 		if (allocated)
 			*allocated = true;
@@ -1529,8 +1615,15 @@ static int ext4_xattr_block_set(struct ext4_inode_ref *inode_ref,
 		}
 
 		if (allocated) {
+			/* Carry on in the copy. This read `new_block = block`:
+			 * the shared block was put back and then USED, and the
+			 * copy was never touched or released -- a setxattr on
+			 * any file sharing its attribute block wrote through a
+			 * released buffer and crashed (SIGSEGV, with the journal
+			 * left needing recovery). ext4_xattr_block_remove has
+			 * had it the right way round all along. */
 			ext4_block_set(fs->bdev, &block);
-			new_block = block;
+			block = new_block;
 		}
 
 		ret = ext4_xattr_block_find_entry(inode_ref, &finder, &block);

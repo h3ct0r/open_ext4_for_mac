@@ -84,6 +84,8 @@ const char *ext4_extract_xattr_name(const char *full_name, size_t full_name_len,
 const char *ext4_get_xattr_name_prefix(uint8_t name_index,
 				       size_t *ret_prefix_len);
 
+int ext4_xattr_release_block(struct ext4_inode_ref *inode_ref);
+
 int ext4_xattr_list(struct ext4_inode_ref *inode_ref,
 		    struct ext4_xattr_list_entry *list, size_t *list_len);
 

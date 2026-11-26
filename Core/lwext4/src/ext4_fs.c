@@ -1174,14 +1174,12 @@ finish:
 	inode_ref->dirty = true;
 
 	/* Free block with extended attributes if present */
-	ext4_fsblk_t xattr_block =
-	    ext4_inode_get_file_acl(inode_ref->inode, &fs->sb);
-	if (xattr_block) {
-		int rc = ext4_balloc_free_block(inode_ref, xattr_block);
-		if (rc != EOK)
-			return rc;
-
-		ext4_inode_set_file_acl(inode_ref->inode, &fs->sb, 0);
+	/* Or leave it to the inodes that share it: see
+	 * ext4_xattr_release_block. */
+	{
+		int xrc = ext4_xattr_release_block(inode_ref);
+		if (xrc != EOK)
+			return xrc;
 	}
 
 	/* Free inode by allocator */
