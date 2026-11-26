@@ -94,9 +94,6 @@ final class Ext4Volume: FSVolume {
     /// reclaim, and unmount -- drains this set first.
     private var pendingRelease: Set<UInt32> = []
 
-    /// How many times each inode is currently open. Guarded by `itemsLock`.
-    var openCounts: [UInt32: Int] = [:]
-
     /// Inodes whose preallocated space was NOT flagged persistent, and so is
     /// trimmed back to EOF when the item deactivates -- FSKit's
     /// trim-on-close contract for preallocateSpace. Guarded by `itemsLock`.
@@ -117,11 +114,6 @@ final class Ext4Volume: FSVolume {
             try Ext4Error.check(ext4b_trim_preallocation(try device, inode),
                                 "trim preallocation \(inode)")
         }
-    }
-
-    /// Whether anything holds this inode open right now.
-    func isOpen(_ inode: UInt32) -> Bool {
-        withItems { (openCounts[inode] ?? 0) > 0 }
     }
 
     func notePendingRelease(_ inode: UInt32) {

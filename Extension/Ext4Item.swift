@@ -49,6 +49,17 @@ final class Ext4Item: FSItem {
         set { lock.lock(); parentHint = newValue; lock.unlock() }
     }
 
+    private var retainedModes: FSVolume.OpenModes = []
+
+    /// The modes this item is open with: what openItem added, less what
+    /// closeItem did not retain. Empty means closed.
+    var openModes: FSVolume.OpenModes {
+        get { lock.lock(); defer { lock.unlock() }; return retainedModes }
+        set { lock.lock(); retainedModes = newValue; lock.unlock() }
+    }
+
+    var isOpen: Bool { !openModes.isEmpty }
+
     init(inode: UInt32) {
         self.inode = inode
         super.init()
