@@ -2000,11 +2000,16 @@ static bool inode_has_extra(struct ext4_fs *fs, struct ext4_inode *i,
                   ext4_inode_get_extra_isize(&fs->sb, i);
 }
 
-static int64_t time_decode(uint32_t base_le, uint32_t extra, bool has_extra,
-                           uint32_t *ns)
+/* `extra_le` is a pointer, and read only when the word exists: on a 128-byte
+ * inode it lies past the inode, and for the last inode of a table block past
+ * the buffer (ASan, hostile fixtures 0012 and 0023, the day this was
+ * written with the word passed by value). */
+static int64_t time_decode(uint32_t base_le, const uint32_t *extra_le,
+                           bool has_extra, uint32_t *ns)
 {
     int64_t sec = (int32_t)to_le32(base_le);
     if (has_extra) {
+        uint32_t extra = to_le32(*extra_le);
         sec += (int64_t)(extra & 3) << 32;
         if (ns)
             *ns = extra >> 2;
@@ -2071,18 +2076,18 @@ int ext4b_getattr(ext4b_device *dev, uint32_t inode, ext4b_attrs *out)
 
     {
         struct ext4_inode *i = ref.inode;
-        out->atime = time_decode(i->access_time, to_le32(i->atime_extra),
+        out->atime = time_decode(i->access_time, &i->atime_extra,
                                  inode_has_extra(fs, i, &i->atime_extra),
                                  &out->atime_ns);
-        out->mtime = time_decode(i->modification_time, to_le32(i->mtime_extra),
+        out->mtime = time_decode(i->modification_time, &i->mtime_extra,
                                  inode_has_extra(fs, i, &i->mtime_extra),
                                  &out->mtime_ns);
-        out->ctime = time_decode(i->change_inode_time, to_le32(i->ctime_extra),
+        out->ctime = time_decode(i->change_inode_time, &i->ctime_extra,
                                  inode_has_extra(fs, i, &i->ctime_extra),
                                  &out->ctime_ns);
         /* Creation time only exists on inodes large enough to carry it. */
         if (inode_has_extra(fs, i, &i->crtime)) {
-            out->crtime = time_decode(i->crtime, to_le32(i->crtime_extra),
+            out->crtime = time_decode(i->crtime, &i->crtime_extra,
                                       inode_has_extra(fs, i, &i->crtime_extra),
                                       &out->crtime_ns);
         } else {
