@@ -492,6 +492,25 @@ no_reservation:
     const bool extent_mapped =
         ext4_inode_has_flag(ref.inode, EXT4_INODE_FLAG_EXTENTS);
 
+    /*
+     * Blocks just given to an indirect-mapped file whose data has not yet
+     * reached the medium: the fresh ones in the pending run, and the one
+     * mapped in this step.
+     *
+     * An extent file's new blocks are unwritten until their data lands, so a
+     * write the medium refuses leaves zeros. ext2 and ext3 have no such
+     * state: a block mapped into a hole is readable at once, holding
+     * whatever its last owner left. Mapped and then not written, it stayed
+     * -- inside the file's size a deleted file's bytes read back, past it
+     * blocks hung beyond the end. So those blocks are remembered until
+     * their write is known to have landed, and unmapped if it did not. A run
+     * is all fresh or all not (the kind is part of what breaks one), which
+     * is what lets a range of logical blocks say exactly which they are.
+     */
+    bool run_fresh = false;
+    uint32_t unlanded_lo = 0, unlanded_n = 0;
+    uint32_t step_lblk = 0, step_fresh = 0;
+
     /* Batch the block writes; the cache is flushed by txn_finish. */
     ext4_block_cache_write_back(&dev->bdev, 1);
 
@@ -507,9 +526,14 @@ no_reservation:
         uint32_t whole = (in_off == 0) ? (uint32_t)(remaining / bsize) : 0;
 
         struct write_map m;
+        step_fresh = 0;
         r = map_for_write(&ref, extent_mapped, lblk, whole ? whole : 1, &m);
         if (r != EOK)
             break;
+        if (m.kind == WMAP_FRESH) {
+            step_lblk = lblk;
+            step_fresh = m.run;
+        }
 
         if (whole && m.kind == WMAP_UNWRITTEN) {
             /*
@@ -540,8 +564,12 @@ no_reservation:
              * land before this one is issued and declared live. */
             r = bridge_flush_run(&dev->bdev, bsize, run_first,
                                  &run_blocks, run_src);
-            if (r != EOK)
+            if (r != EOK) {
+                /* Nothing of that run landed: it must not be counted
+                 * when the loop's remains are settled below. */
+                run_bytes = 0;
                 break;
+            }
             *out_written += run_bytes;
             run_bytes = 0;
 
@@ -576,21 +604,39 @@ no_reservation:
              * replaced, so they join the run: one device command for as long
              * as the physical blocks stay consecutive. */
             uint32_t n = m.run < whole ? m.run : whole;
+            const bool fresh = (m.kind == WMAP_FRESH);
             for (uint32_t i = 0; i < n && r == EOK; i++) {
                 ext4_fsblk_t fblk = m.pblk + i;
-                if (run_blocks && fblk == run_first + run_blocks) {
+                if (run_blocks && fblk == run_first + run_blocks &&
+                    fresh == run_fresh) {
                     run_blocks++;
                     run_bytes += bsize;
                 } else {
                     r = bridge_flush_run(&dev->bdev, bsize, run_first,
                                          &run_blocks, run_src);
-                    if (r != EOK)
+                    if (r != EOK) {
+                        /* Nothing of that run landed: it must not be counted
+                         * when the loop's remains are settled below. */
+                        run_bytes = 0;
                         break;
+                    }
+                    unlanded_n = 0;
                     *out_written += run_bytes;
                     run_bytes  = bsize;
                     run_first  = fblk;
                     run_blocks = 1;
                     run_src    = src + (size_t)i * bsize;
+                    run_fresh  = fresh;
+                }
+                if (fresh) {
+                    /* In the run now: the run's fate is this block's. */
+                    if (unlanded_n == 0)
+                        unlanded_lo = lblk + i;
+                    unlanded_n++;
+                    if (step_fresh > 0) {
+                        step_lblk++;
+                        step_fresh--;
+                    }
                 }
             }
             if (r != EOK)
@@ -604,8 +650,13 @@ no_reservation:
         /* A partial block: flush what is pending, then write this one. */
         r = bridge_flush_run(&dev->bdev, bsize, run_first, &run_blocks,
                              run_src);
-        if (r != EOK)
+        if (r != EOK) {
+            /* Nothing of that run landed: it must not be counted
+             * when the loop's remains are settled below. */
+            run_bytes = 0;
             break;
+        }
+        unlanded_n = 0;
         *out_written += run_bytes;
         run_bytes = 0;
 
@@ -651,6 +702,7 @@ no_reservation:
                 if (r != EOK)
                     break;
             }
+            step_fresh = 0;
         }
         *out_written += chunk;
         src       += chunk;
@@ -662,12 +714,28 @@ no_reservation:
      * command has been issued, so a failure here leaves those bytes out of
      * the count rather than reporting data the device never saw. */
     {
+        /* Only a run that was really issued here settles the unlanded
+         * blocks: one that already failed inside the loop left none
+         * pending, and "nothing to flush" is not "it landed". */
+        const bool pending = run_blocks > 0;
         int run_r = bridge_flush_run(&dev->bdev, bsize, run_first,
                                      &run_blocks, run_src);
-        if (run_r == EOK)
+        if (run_r == EOK) {
             *out_written += run_bytes;
-        else if (r == EOK)
+            if (pending)
+                unlanded_n = 0;
+        } else if (r == EOK)
             r = run_r;
+    }
+
+    /* Take back the fresh blocks whose data never landed. Best effort: a
+     * release that fails leaves what there was before this existed. */
+    if (!extent_mapped && (unlanded_n > 0 || step_fresh > 0)) {
+        for (uint32_t i = 0; i < unlanded_n; i++)
+            (void)ext4_fs_release_inode_block(&ref, unlanded_lo + i);
+        for (uint32_t i = 0; i < step_fresh; i++)
+            (void)ext4_fs_release_inode_block(&ref, step_lblk + i);
+        ref.dirty = true;
     }
 
     /* Leaving write-back mode is what issues the queued metadata writes; a

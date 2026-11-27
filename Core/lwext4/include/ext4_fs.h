@@ -248,6 +248,21 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
  */
 int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref);
 
+/**@brief Release one data block of an indirect-mapped i-node.
+ *
+ * Frees the block and clears its slot; a hole is not an error. Indirect
+ * blocks left without entries are not freed -- truncate's own loop never
+ * freed them either. Exported for the shim's write path, which gives back a
+ * block it mapped for data the medium then refused: indirect mapping has no
+ * unwritten state, so such a block would otherwise read back its previous
+ * owner's bytes.
+ * @param inode_ref I-node to release the block from (not extent-mapped)
+ * @param iblock    Logical block to be released
+ * @return Error code
+ */
+int ext4_fs_release_inode_block(struct ext4_inode_ref *inode_ref,
+				ext4_lblk_t iblock);
+
 /**@brief Truncate i-node data blocks.
  * @param inode_ref I-node to be truncated
  * @param new_size  New size of inode (must be < current size)

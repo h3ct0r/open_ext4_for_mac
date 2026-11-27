@@ -31,6 +31,10 @@ headings to be edited into one.
   image -- kept every block when it was deleted or truncated, and a truncate
   that landed in a gap inside a file kept everything after it. The space
   stayed lost until a repair on Linux. It is freed now.
+- On ext2 and ext3, a write the disk refused could leave a deleted file's
+  contents readable inside the file being written. The blocks are taken
+  back now. On every format, a write cut short by a disk error no longer
+  reports bytes that never landed.
 - A disk that fails a read while a file is deleted, truncated or replaced
   no longer loses the space. The error was dropped -- the operation said it
   had succeeded and the blocks stayed marked in use until a repair. Now the

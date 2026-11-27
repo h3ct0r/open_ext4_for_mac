@@ -510,4 +510,85 @@ else
   note "  (cannot make the cross-group fixture; skipped)"
 fi
 
+# ------------------------------ a refused data write on ext2/ext3 leaves no block --
+echo ""
+note "a block given to a file for a write the medium refused is taken back"
+# An extent file gets new blocks unwritten: a data write that fails leaves
+# them reading as zeros. ext2 and ext3 have no such state -- a block mapped
+# into a hole is readable the moment it is mapped, with whatever its last
+# owner left in it. The write path mapped it, tried the data, and on EIO
+# left it there: inside the file's size, a deleted file's bytes read back;
+# past it, blocks hung beyond the end. The blocks whose data did not land
+# are unmapped again now.
+eio_fresh_sweep() {  # eio_fresh_sweep <gen> <op line> <label>
+  local gen="$1" what="$2" label="$3"
+  local base="$WORK/fresh-$gen.img" t="$WORK/fresh-t.img" n fired=0 leaked=0 dirty=0 first=""
+  if [ ! -f "$base" ]; then
+    dd if=/dev/zero of="$base" bs=1048576 count=16 2>/dev/null
+    mke2fs -q -F -t "$gen" "$base" >/dev/null 2>&1 || { note "  (cannot make $gen; skipped)"; return; }
+    python3 -c "import sys; sys.stdout.buffer.write(b'SECRET__' * (12 * 1024 * 1024 // 8))" > "$WORK/fresh-secret.bin"
+    head -c 300000 /dev/urandom | LC_ALL=C tr 'S' 's' > "$WORK/fresh-300k.bin"
+    # Fill the volume with a recognisable file and delete it, so that every
+    # block the allocator hands out afterwards holds its bytes.
+    printf 'create /junk\nput /junk %s\nrm /junk\ncreate /f\ntruncate /f 400000\n' \
+      "$WORK/fresh-secret.bin" | EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$base" script - >/dev/null 2>&1
+  fi
+  printf '%s\n' "$what" > "$WORK/fresh.txt"
+  for n in $(seq 1 40); do
+    cp "$base" "$t"
+    out=$(EXT4DUMP_EIO_WRITE_AT=$n EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$t" script "$WORK/fresh.txt" 2>&1)
+    grep -q '^EIO-INJECT write' <<<"$out" || continue
+    fired=$((fired + 1))
+    if "$DUMP" "$t" cat /f 2>/dev/null | LC_ALL=C grep -q 'SECRET__'; then
+      leaked=$((leaked + 1)); first=${first:-"write $n: /f reads back the deleted file"}
+    fi
+    "$DUMP" "$t" mkdir /the-next-mount >/dev/null 2>&1
+    if ! e2fsck -fn "$t" >/dev/null 2>&1; then
+      dirty=$((dirty + 1))
+      first=${first:-"write $n: $(e2fsck -fn "$t" 2>&1 | grep -vE '^Pass|^e2fsck|Fix. no|^$|WARNING|files \(' | head -1)"}
+    fi
+  done
+  if [ "$fired" -eq 0 ]; then
+    bad "$gen $label: the sweep reached the write" "no injected write fired"
+  elif [ "$leaked" -eq 0 ] && [ "$dirty" -eq 0 ]; then
+    ok "$gen $label: an EIO at any of $fired writes shows no deleted file's bytes, e2fsck clean after a mount"
+  else
+    bad "$gen $label: an EIO at any write shows no deleted file's bytes, e2fsck clean after a mount" \
+        "$leaked of $fired disclose, $dirty dirty; first: $first"
+  fi
+}
+for gen in ext2 ext3; do
+  eio_fresh_sweep "$gen" "put /f $WORK/fresh-300k.bin" "whole blocks into a hole"
+  eio_fresh_sweep "$gen" "write /f DATA 50000"         "part of a block into a hole"
+  eio_fresh_sweep "$gen" "write /f TAIL 900000"        "a block past the end"
+done
+
+# A batch of blocks whose write failed was still counted as written when the
+# call settled up: the caller was told bytes had landed that the medium had
+# refused, on every layout. Overwrite a file and fail each write in turn:
+# however many bytes the put says went in, that many must read back new.
+img=$(fresh count)
+head -c 300000 /dev/urandom > "$WORK/count-old.bin"
+head -c 300000 /dev/urandom > "$WORK/count-new.bin"
+printf 'create /o\nput /o %s\n' "$WORK/count-old.bin" | "$DUMP" "$img" script - >/dev/null 2>&1
+fired=0 wrong=0 first=""
+for n in $(seq 1 30); do
+  cp "$img" "$WORK/count-t.img"
+  out=$(EXT4DUMP_EIO_WRITE_AT=$n "$DUMP" "$WORK/count-t.img" put /o "$WORK/count-new.bin" 2>&1)
+  grep -q '^EIO-INJECT write' <<<"$out" || continue
+  claimed=$(sed -n 's/.*short write (\([0-9]*\) of .*/\1/p' <<<"$out" | head -1)
+  [ -n "$claimed" ] || continue
+  fired=$((fired + 1))
+  if ! cmp -s -n "$claimed" "$WORK/count-new.bin" <("$DUMP" "$WORK/count-t.img" cat /o 2>/dev/null); then
+    wrong=$((wrong + 1)); first=${first:-"write $n: $claimed bytes claimed"}
+  fi
+done
+if [ "$fired" -eq 0 ]; then
+  bad "a short write was produced to check" "no injected write cut a put short"
+elif [ "$wrong" -eq 0 ]; then
+  ok "a write cut short by EIO claims only bytes that landed ($fired cuts)"
+else
+  bad "a write cut short by EIO claims only bytes that landed" "$wrong of $fired; first: $first"
+fi
+
 finish
