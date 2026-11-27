@@ -419,19 +419,25 @@ note "space that cannot be freed is left recoverable, not leaked"
 # Now a free that fails stops with the block still mapped, and an inode that
 # cannot be emptied goes on the orphan list. The judge is the NEXT mount,
 # which settles the list: after it, e2fsck must find nothing.
-eio_free_sweep() {  # eio_free_sweep <gen> <op line> <label>
-  local gen="$1" what="$2" label="$3"
+eio_free_sweep() {  # eio_free_sweep <gen> <op line> <label> [reads to sweep]
+  local gen="$1" what="$2" label="$3" upto="${4:-60}"
   local base="$WORK/free-$gen.img" t="$WORK/free-t.img" n fired=0 dirty=0 first=""
   if [ ! -f "$base" ]; then
-    dd if=/dev/zero of="$base" bs=1048576 count=16 2>/dev/null
+    dd if=/dev/zero of="$base" bs=1048576 count=40 2>/dev/null
     mke2fs -q -F -t "$gen" -O ^dir_index "$base" >/dev/null 2>&1 || { note "  (cannot make $gen; skipped)"; return; }
     head -c 300000 /dev/urandom > "$WORK/free-300k.bin"
-    printf 'mkdir /d\ncreate /f\nwrite /f hello\ncreate /big\nput /big %s\ncreate /g\nwrite /g goodbye\n' \
-      "$WORK/free-300k.bin" | "$DUMP" "$base" script - >/dev/null 2>&1
+    # /huge is several extents, at least one of them running across a block
+    # group (1 KiB blocks: a group is 8 MiB); /holes begins with a hole and
+    # has another in the middle. A free that fails partway through either is
+    # a different animal from one that fails before it starts: what the
+    # second attempt finds is a file with its front already gone.
+    head -c 12000000 /dev/urandom > "$WORK/free-12m.bin"
+    printf 'mkdir /d\ncreate /f\nwrite /f hello\ncreate /big\nput /big %s\ncreate /g\nwrite /g goodbye\ncreate /huge\nput /huge %s\ncreate /holes\nwrite /holes x 3000000\nwrite /holes y 9000000\n' \
+      "$WORK/free-300k.bin" "$WORK/free-12m.bin" | "$DUMP" "$base" script - >/dev/null 2>&1
     EXT4DUMP_KEEP_ORPHANS=1 "$DUMP" "$base" rm-open /g >/dev/null 2>&1
   fi
   printf 'create /before\n%s\ncreate /after\n' "$what" > "$WORK/free.txt"
-  for n in $(seq 1 60); do
+  for n in $(seq 1 "$upto"); do
     cp "$base" "$t"
     out=$(EXT4DUMP_KEEP_ORPHANS=1 EXT4DUMP_EIO_READ_AT=$n EXT4DUMP_SCRIPT_CONTINUE=1 \
           "$DUMP" "$t" script "$WORK/free.txt" 2>&1)
@@ -458,6 +464,9 @@ for gen in ext4 ext3 ext2; do
   eio_free_sweep "$gen" "rm /big"            "rm of a 300 KB file"
   eio_free_sweep "$gen" "truncate /big 1000" "truncate"
   eio_free_sweep "$gen" "mv /f /big"         "rename over a file"
+  eio_free_sweep "$gen" "rm /huge"               "rm of a 12 MB file across block groups" 120
+  eio_free_sweep "$gen" "truncate /huge 5000000" "truncate of it"                         120
+  eio_free_sweep "$gen" "rm /holes"              "rm of a file that begins with a hole"
   # The deferred half of an unlink -- what the mounted driver does for every
   # removal: the inode was put on the orphan list by rm-open, and this is
   # the release at last close.
