@@ -26,6 +26,11 @@ headings to be edited into one.
 
 ### Fixed
 
+- **Deleting or emptying a file that begins with a gap gave no space back.**
+  A file written by seeking ahead first -- a download in progress, a disk
+  image -- kept every block when it was deleted or truncated, and a truncate
+  that landed in a gap inside a file kept everything after it. The space
+  stayed lost until a repair on Linux. It is freed now.
 - A disk that fails a read while a file is deleted, truncated or replaced
   no longer loses the space. The error was dropped -- the operation said it
   had succeeded and the blocks stayed marked in use until a repair. Now the

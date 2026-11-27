@@ -682,6 +682,42 @@ else
 fi
 IMG="$stale_img"; fsck_clean "after sparse and partial writes" && ok "e2fsck clean after sparse and partial writes"
 
+# Removing what lies beyond a hole. The extent removal looked up the block it
+# was to start from and, finding no extent covering it, concluded there was
+# nothing to remove -- so a file that BEGINS with a hole (anything written by
+# seeking ahead: a download in progress, a disk image) kept every block when
+# it was deleted or emptied, and a truncate that landed in a gap between two
+# extents kept everything after the gap. Success was reported each time.
+alloc_of() { "$DUMP" "$stale_img" extents "$1" 2>/dev/null | sed -n 's/.*alloc=\([0-9]*\).*/\1/p' | head -1; }
+free_blocks() { dumpe2fs -h "$stale_img" 2>/dev/null | sed -n 's/^Free blocks: *//p'; }
+free_before=$(free_blocks)
+printf 'create /lead\nwrite /lead TAIL 8000000\nrm /lead\n' | "$DUMP" "$stale_img" script - >/dev/null 2>&1
+expect_eq "deleting a file that starts with a hole gives its blocks back" "$free_before" "$(free_blocks)"
+IMG="$stale_img"; fsck_clean "after deleting a file that starts with a hole" && ok "e2fsck clean after deleting a file that starts with a hole"
+printf 'create /lead0\nwrite /lead0 TAIL 8000000\ntruncate /lead0 0\n' | "$DUMP" "$stale_img" script - >/dev/null 2>&1
+expect_eq "emptying a file that starts with a hole frees its blocks" "0" "$(alloc_of /lead0)"
+printf 'create /lead1\nwrite /lead1 TAIL 8000000\ntruncate /lead1 5000\n' | "$DUMP" "$stale_img" script - >/dev/null 2>&1
+expect_eq "so does cutting it short inside the hole" "0" "$(alloc_of /lead1)"
+printf 'create /gap\nwrite /gap A 0\nwrite /gap B 4000000\nwrite /gap C 8000000\ntruncate /gap 2000000\n' \
+  | "$DUMP" "$stale_img" script - >/dev/null 2>&1
+expect_eq "a cut between two extents removes everything after the gap" "4096" "$(alloc_of /gap)"
+expect_eq "and keeps what came before it" "A" "$("$DUMP" "$stale_img" cat /gap 2>/dev/null | head -c 1)"
+IMG="$stale_img"; fsck_clean "after truncating into holes" && ok "e2fsck clean after truncating into holes"
+# The same across leaves: enough separate extents that the tree has index
+# blocks, cut in the gap after a leaf's last extent, and then deleted.
+python3 -c "
+print('create /many')
+for i in range(0, 1200): print('write /many x %d' % (i * 8192 + 4096))
+print('truncate /many %d' % (700 * 8192))" | "$DUMP" "$stale_img" script - >/dev/null 2>&1
+# Counted in the bytes that read back: alloc= includes the tree's own blocks.
+kept=$("$DUMP" "$stale_img" cat /many 2>/dev/null | tr -d '\0' | wc -c | tr -d ' ')
+expect_eq "a cut in a gap of a deep tree keeps exactly what is before it" "700" "$kept"
+IMG="$stale_img"; fsck_clean "after cutting a deep sparse tree" && ok "e2fsck clean after cutting a deep sparse tree"
+"$DUMP" "$stale_img" rm /many >/dev/null 2>&1
+for f in /lead0 /lead1 /gap; do "$DUMP" "$stale_img" rm "$f" >/dev/null 2>&1; done
+expect_eq "and deleting it all returns every block" "$free_before" "$(free_blocks)"
+IMG="$stale_img"; fsck_clean "after deleting the sparse files" && ok "e2fsck clean after deleting the sparse files"
+
 # ============================================================ shared xattrs ==
 echo
 echo "an attribute block more than one file points at"

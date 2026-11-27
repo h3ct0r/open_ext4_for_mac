@@ -1686,6 +1686,18 @@ static int ext4_ext_remove_leaf(struct ext4_inode_ref *inode_ref,
 		len = ext4_ext_get_actual_len(ex);
 		newblock = ext4_ext_pblock(ex);
 		/*
+		 * An extent that ends before the range begins: the range starts
+		 * in the hole after it. It stays, whole, and the removal starts
+		 * at the next one. Only the extent the path points at can be
+		 * such a one -- the lookup lands on the last extent starting at
+		 * or before `from` -- so it is kept the way a kept head is.
+		 */
+		if (start + (ext4_lblk_t)len <= from) {
+			start_ex++;
+			ex += 1;
+			continue;
+		}
+		/*
 		 * The 1st case:
 		 *   The position that we start truncation is inside the range of an
 		 *   extent. Here we should calculate the new length of that extent and
@@ -1819,13 +1831,19 @@ int ext4_extent_remove_space(struct ext4_inode_ref *inode_ref, ext4_lblk_t from,
 		goto out;
 	}
 
-	bool in_range = IN_RANGE(from, to_le32(path[depth].extent->first_block),
-				 ext4_ext_get_actual_len(path[depth].extent));
-
-	if (!in_range) {
-		ret = EOK;
-		goto out;
-	}
+	/*
+	 * `from` need not lie inside an extent. The lookup returns the last
+	 * extent that starts at or before it, or the file's first extent when
+	 * there is none; either way the range may begin in a hole, with
+	 * extents still to remove beyond it. This used to return here whenever
+	 * the extent found did not cover `from`, which made removing anything
+	 * from a hole onwards a no-op that reported success: a file that
+	 * begins with a hole kept every block when it was deleted or emptied
+	 * (leaked outright by the delete, mapped past the end by the
+	 * truncate), and a truncate into a gap kept all that followed it.
+	 * The leaf walk skips an extent that ends before `from`, so nothing
+	 * more is needed than not giving up.
+	 */
 
 	/* If we do remove_space inside the range of an extent */
 	if ((to_le32(path[depth].extent->first_block) < from) &&
