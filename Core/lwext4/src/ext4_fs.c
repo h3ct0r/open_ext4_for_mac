@@ -1310,12 +1310,8 @@ static int ext4_fs_release_inode_block(struct ext4_inode_ref *inode_ref,
 				  fs->inode_blocks_per_level[level - 1]);
 	}
 
-	fblock = current_block;
-	if (fblock == 0)
-		return EOK;
-
-	/* Physical block is not referenced, it can be released */
-	return ext4_balloc_free_block(inode_ref, fblock);
+	/* Not reached: level 1 frees its block and returns inside the loop. */
+	return EOK;
 }
 
 int ext4_fs_truncate_inode(struct ext4_inode_ref *inode_ref, uint64_t new_size)
