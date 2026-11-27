@@ -407,6 +407,58 @@ eio_move_sweep linear   "^dir_index" 3   0
 eio_move_sweep htree    "dir_index"  120 0
 eio_move_sweep over-dir "^dir_index" 3   1
 
+# Renaming over something that exists: the destination is taken out, the new
+# name put in, the old name removed -- three steps, and a failure after the
+# first would lose the file that was there without the rename having
+# happened. It does not come to that: both names are looked up before
+# anything changes, which leaves every block the three steps touch in the
+# cache. This pins it. After an EIO at any read the rename either happened
+# (source gone, destination is the new one) or did not (both as they were).
+eio_replace_sweep() {  # eio_replace_sweep <label> <mke2fs features> <file|dir>
+  local label="$1" feats="$2" kind="$3"
+  local base="$WORK/repl.img" t="$WORK/repl-t.img" n fired=0 half=0 dirty=0 first="" l s d c
+  rm -f "$base"; dd if=/dev/zero of="$base" bs=1048576 count=16 2>/dev/null
+  mke2fs -q -F -t ext4 -O "$feats" "$base" >/dev/null 2>&1 || { note "  (cannot make $label; skipped)"; return; }
+  # The two names sit in the middle of directories several blocks long.
+  { echo "mkdir /a"; echo "mkdir /b"
+    for i in $(seq 1 150); do echo "create /a/filler-with-a-longish-name-$i"; echo "create /b/filler-with-a-longish-name-$i"; done
+    if [ "$kind" = file ]; then
+      printf 'create /a/src\nwrite /a/src NEW\ncreate /b/dst\nwrite /b/dst OLD\n'
+    else
+      printf 'mkdir /a/src\ncreate /a/src/NEW\nmkdir /b/dst\n'
+    fi
+    for i in $(seq 151 300); do echo "create /a/filler-with-a-longish-name-$i"; echo "create /b/filler-with-a-longish-name-$i"; done
+  } | "$DUMP" "$base" script - >/dev/null 2>&1
+  printf 'create /before\nmv /a/src /b/dst\ncreate /after\n' > "$WORK/repl.txt"
+  for n in $(seq 1 80); do
+    cp "$base" "$t"
+    out=$(EXT4DUMP_KEEP_ORPHANS=1 EXT4DUMP_EIO_READ_AT=$n EXT4DUMP_SCRIPT_CONTINUE=1 "$DUMP" "$t" script "$WORK/repl.txt" 2>&1)
+    grep -q '^EIO-INJECT read' <<<"$out" || continue
+    fired=$((fired + 1))
+    l=$("$DUMP" "$t" ls / 2>/dev/null)
+    s=$(grep -c " /a/src$" <<<"$l"); d=$(grep -c " /b/dst$" <<<"$l")
+    if [ "$kind" = file ]; then c=$("$DUMP" "$t" cat /b/dst 2>/dev/null); else c=$(grep -c " /b/dst/NEW$" <<<"$l"); fi
+    case "$kind $s $d $c" in
+      "file 1 1 OLD"|"file 0 1 NEW"|"dir 1 1 0"|"dir 0 1 1") ;;
+      *) half=$((half + 1)); first=${first:-"read $n: source $s, destination $d, holding [$c]"} ;;
+    esac
+    "$DUMP" "$t" mkdir /the-next-mount >/dev/null 2>&1
+    e2fsck -fn "$t" >/dev/null 2>&1 || { dirty=$((dirty + 1)); first=${first:-"read $n: e2fsck"}; }
+  done
+  if [ "$fired" -eq 0 ]; then
+    bad "$label: the sweep reached the rename" "no injected read fired"
+  elif [ "$half" -eq 0 ] && [ "$dirty" -eq 0 ]; then
+    ok "$label: an EIO at any of $fired reads and the rename happened or did not, e2fsck clean after a mount"
+  else
+    bad "$label: an EIO at any read and the rename happened or did not, e2fsck clean" \
+        "$half half-done, $dirty dirty of $fired; first: $first"
+  fi
+}
+eio_replace_sweep "a file over a file, linear"     "^dir_index" file
+eio_replace_sweep "a file over a file, htree"      "dir_index"  file
+eio_replace_sweep "a folder over a folder, linear" "^dir_index" dir
+eio_replace_sweep "a folder over a folder, htree"  "dir_index"  dir
+
 # ---------------------------------------- freeing that meets EIO is recoverable --
 echo ""
 note "space that cannot be freed is left recoverable, not leaked"
