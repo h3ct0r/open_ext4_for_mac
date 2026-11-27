@@ -474,4 +474,40 @@ for gen in ext4 ext3 ext2; do
                  "release of a removed file"
 done
 
+# One extent, two block groups. Freeing it clears bits in two bitmaps, and
+# the second one failing to read used to leave the first group's share free
+# under an extent still mapped whole: the retry freed it again and the
+# group's count came out double ("Free blocks count wrong for group #3").
+# mke2fs's flex_bg packs the bitmaps into group 0, so a long file's extents
+# run straight over group boundaries -- checked below, because a fixture
+# with no such extent would pass here whatever the driver did.
+xg="$WORK/free-xgroup.img"
+dd if=/dev/zero of="$xg" bs=1048576 count=64 2>/dev/null
+if mke2fs -q -F -t ext4 -b 1024 "$xg" >/dev/null 2>&1; then
+  head -c 30000000 /dev/urandom > "$WORK/free-30m.bin"
+  printf 'create /huge\nput /huge %s\n' "$WORK/free-30m.bin" | "$DUMP" "$xg" script - >/dev/null 2>&1
+  bpg=$(dumpe2fs -h "$xg" 2>/dev/null | sed -n 's/^Blocks per group: *//p')
+  first=$(dumpe2fs -h "$xg" 2>/dev/null | sed -n 's/^First block: *//p')
+  # Leaf rows of `debugfs ex` carry two ranges, logical then physical.
+  crossing=$(debugfs -R "ex /huge" "$xg" 2>/dev/null | python3 -c "
+import re, sys
+bpg, first, n = int(sys.argv[1]), int(sys.argv[2]), 0
+for line in sys.stdin:
+    r = re.findall(r'(\d+) - (\d+)', line)
+    if len(r) == 2:
+        s, e = map(int, r[1])
+        n += (s - first) // bpg != (e - first) // bpg
+print(n)" "$bpg" "$first")
+  if [ "${crossing:-0}" -ge 1 ]; then
+    ok "fixture: an extent of /huge runs across a block-group boundary"
+    eio_free_sweep xgroup "rm /huge"                "rm of a file with an extent in two groups" 60
+    eio_free_sweep xgroup "truncate /huge 20000000" "truncate inside that extent"                   60
+  else
+    bad "fixture: an extent of /huge runs across a block-group boundary" \
+        "$(debugfs -R "ex /huge" "$xg" 2>/dev/null | tail -3 | tr '\n' ';')"
+  fi
+else
+  note "  (cannot make the cross-group fixture; skipped)"
+fi
+
 finish

@@ -328,13 +328,65 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 	 * Patch 0059 is what made it audible, which is the point of 0059.
 	 */
 
+	/*
+	 * All of it or none of it.
+	 *
+	 * The loop below frees one group's share and moves to the next, so a
+	 * bitmap that cannot be read -- or does not verify -- in a later group
+	 * used to fail the call with the earlier groups' shares already free.
+	 * The caller is told only "failed", and since 0096 it answers by
+	 * keeping the extent mapped as it was: over blocks the allocator may
+	 * now hand to another file, and which the retry frees a second time,
+	 * crediting the counters twice. Measured: an extent of 13490 blocks
+	 * running from group 3 into group 4, EIO on group 4's bitmap, and
+	 * after the next mount e2fsck reports "Free blocks count wrong for
+	 * group #3 (15866, counted=7934)".
+	 *
+	 * So a range that spans groups first loads every bitmap it will touch,
+	 * checks each, and holds them until the loop is done. The loop's own
+	 * reads then come from the cache and cannot fail, and anything that
+	 * was going to fail does so here, before a bit has changed.
+	 */
+	struct ext4_block *pins = NULL;
+	uint32_t pinned = 0;
+	if (bg_first != bg_last) {
+		uint32_t groups = bg_last - bg_first + 1;
+		pins = ext4_calloc(groups, sizeof(struct ext4_block));
+		if (!pins)
+			return ENOMEM;
+		for (; pinned < groups; pinned++) {
+			struct ext4_block_group_ref pre;
+			rc = ext4_fs_get_block_group_ref(fs, bg_first + pinned,
+							 &pre);
+			if (rc != EOK)
+				break;
+			rc = ext4_trans_block_get(
+			    fs->bdev, &pins[pinned],
+			    ext4_bg_get_block_bitmap(pre.block_group, sb));
+			if (rc != EOK) {
+				ext4_fs_put_block_group_ref(&pre);
+				break;
+			}
+			bool good = ext4_balloc_verify_bitmap_csum(
+			    sb, pre.block_group, pins[pinned].data);
+			ext4_fs_put_block_group_ref(&pre);
+			if (!good) {
+				ext4_block_set(fs->bdev, &pins[pinned]);
+				rc = EIO;
+				break;
+			}
+		}
+		if (rc != EOK)
+			goto unpin;
+	}
+
 	/* Load block group reference */
 	struct ext4_block_group_ref bg_ref;
 	while (bg_first <= bg_last) {
 
 		rc = ext4_fs_get_block_group_ref(fs, bg_first, &bg_ref);
 		if (rc != EOK)
-			return rc;
+			goto unpin;
 
 		struct ext4_bgroup *bg = bg_ref.block_group;
 
@@ -348,7 +400,7 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 		rc = ext4_trans_block_get(fs->bdev, &blk, bitmap_blk);
 		if (rc != EOK) {
 			ext4_fs_put_block_group_ref(&bg_ref);
-			return rc;
+			goto unpin;
 		}
 
 		if (!ext4_balloc_verify_bitmap_csum(sb, bg, blk.data)) {
@@ -361,7 +413,8 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 			 * costs. */
 			ext4_block_set(fs->bdev, &blk);
 			ext4_fs_put_block_group_ref(&bg_ref);
-			return EIO;
+			rc = EIO;
+			goto unpin;
 		}
 		uint32_t free_cnt;
 		free_cnt = ext4_sb_get_block_size(sb) * 8 - idx_in_bg_first;
@@ -381,7 +434,7 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 		rc = ext4_block_set(fs->bdev, &blk);
 		if (rc != EOK) {
 			ext4_fs_put_block_group_ref(&bg_ref);
-			return rc;
+			goto unpin;
 		}
 
 		uint32_t block_size = ext4_sb_get_block_size(sb);
@@ -408,7 +461,7 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 		/* Release block group reference */
 		rc = ext4_fs_put_block_group_ref(&bg_ref);
 		if (rc != EOK)
-			break;
+			goto unpin;
 
 		bg_first++;
 	}
@@ -417,17 +470,23 @@ int ext4_balloc_free_blocks(struct ext4_inode_ref *inode_ref,
 	for (i = 0;i < blk_cnt;i++) {
 		rc = ext4_trans_try_revoke_block(fs->bdev, start_block + i);
 		if (rc != EOK)
-			return rc;
+			goto unpin;
 
 	}
 
 	ext4_bcache_invalidate_lba(fs->bdev->bc, start_block, blk_cnt);
-	/* All blocks released -- unless the loop above broke on an I/O error
-	 * partway through a multi-group free. That used to be an assert: one
-	 * EIO on a group descriptor and the whole driver aborted mid-free.
-	 * A failure freeing blocks leaks them until e2fsck; aborting loses
-	 * the volume. The error is already in rc; count != 0 with rc == EOK
-	 * would be a real logic bug, so that combination still trips. */
+
+unpin:
+	while (pinned)
+		ext4_block_set(fs->bdev, &pins[--pinned]);
+	if (pins)
+		ext4_free(pins);
+	/* All blocks released -- unless the loop above stopped on an error.
+	 * That used to be an assert: one EIO on a group descriptor and the
+	 * whole driver aborted mid-free. The error is in rc, and stays there:
+	 * a stop used to fall through the revoke loop, which overwrote it
+	 * with its own success. count != 0 with rc == EOK would be a real
+	 * logic bug, so that combination still trips. */
 	ext4_assert(count == 0 || rc != EOK);
 
 	return rc;
