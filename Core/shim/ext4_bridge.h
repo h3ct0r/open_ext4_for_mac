@@ -426,6 +426,7 @@ typedef enum {
 
 /// Create a regular file, directory, FIFO or socket in `parent_inode`.
 /// `mode` carries permission bits only; the type comes from `type`.
+/// `out_inode` is written only when the call returns 0.
 int ext4b_create(ext4b_device *dev,
                  uint32_t parent_inode,
                  const char *name, size_t name_len,

@@ -597,6 +597,14 @@ static void fuzz_one_rw(const uint8_t *data, size_t size)
         crc = ext4b_create(dev, dir, "a", 1, EXT4B_TYPE_FILE, 0644, 0, 0, &file);
         if (getenv("EXT4_FUZZ_TRACE"))
             fprintf(stderr, "trace: rw create a rc=%d ino=%u\n", crc, file);
+        if (file == 0) {
+            /* A create whose commit failed returns no number, but the name
+             * may be there all the same. Writing to what such a create left
+             * behind is how the zero-length extent of fixture 0034 was
+             * found; keep going there. */
+            ext4b_item_type t;
+            (void)ext4b_lookup(dev, dir, "a", 1, &file, &t);
+        }
         if (file != 0) {
             /* Three blocks: past the inline case, into the extent tree. */
             (void)ext4b_write(dev, file, 0, payload, 3u * 4096, &wrote);

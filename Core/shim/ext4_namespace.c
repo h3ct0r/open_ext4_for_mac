@@ -759,12 +759,17 @@ static int create_common(ext4b_device *dev, struct ext4_fs *fs,
 
     touch(fs, &parent, TOUCH_MTIME | TOUCH_CTIME);
 
-    if (out_inode)
-        *out_inode = child.index;
+    uint32_t made = child.index;
 
     ext4_fs_put_inode_ref(&child);
     ext4_fs_put_inode_ref(&parent);
-    return txn_finish(dev, fs, EOK);
+    /* The number is handed out only with success. txn_finish can still fail
+     * here -- the commit that carries this create and its siblings -- and a
+     * caller given an error and a number has been told two things. */
+    int fr = txn_finish(dev, fs, EOK);
+    if (fr == EOK && out_inode)
+        *out_inode = made;
+    return fr;
 }
 
 int ext4b_create(ext4b_device *dev,
