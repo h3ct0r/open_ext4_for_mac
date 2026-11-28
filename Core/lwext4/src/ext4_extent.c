@@ -780,6 +780,23 @@ static int ext4_ext_check(struct ext4_inode_ref *inode_ref,
 		error_msg = "invalid eh_entries";
 		goto corrupted;
 	}
+	/* A leaf entry that covers no blocks. Nothing writes one -- an extent
+	 * trimmed to nothing is removed -- and IN_RANGE(b, first, 0) is true for
+	 * every b >= first, because first + 0 - 1 wraps: each caller then takes
+	 * the block to be mapped by an extent that maps nothing. Preallocation
+	 * skipped "to its end", zero blocks on, and asked again, for ever (a
+	 * write into such a file, found by the nightly fuzzer 2026-11-28). The
+	 * kernel's ext4_valid_extent refuses it for the same reason. */
+	if (depth == 0) {
+		struct ext4_extent *e = EXT_FIRST_EXTENT(eh);
+		uint16_t k, cnt = to_le16(eh->entries_count);
+		for (k = 0; k < cnt; k++) {
+			if (e[k].block_count == 0) {
+				error_msg = "zero-length extent";
+				goto corrupted;
+			}
+		}
+	}
 
 	/* Only a real extent BLOCK carries a tail checksum. pblk 0 is the
 	 * header living in the inode's own i_block, where the sixty bytes hold

@@ -1,0 +1,18 @@
+{
+  "id": "0034",
+  "slug": "an-extent-that-covers-no-blocks",
+  "found_by": "the nightly's read-write fuzzer, 2026-11-28 (run 46142275442): timeout-9268ab384576c581c2793c30453db63b4da05fb8, 55 seconds in ext4_find_extent under ext4_extent_preallocate. Built by hand from the cause rather than minimized from the 4 MiB input.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 128 -O ^64bit -E lazy_itable_init=0,lazy_journal_init=0 on 4 MiB (journal, metadata_csum, flex_bg), one 3000-byte file /f written with debugfs (inode 13, one extent of three blocks); e2fsck clean",
+  "edits": [
+    {
+      "what": "/f's only extent, in the inode: ee_len",
+      "from": 3,
+      "to": 0,
+      "note": "one byte, at file offset 54328. Inode checksum re-stamped."
+    }
+  ],
+  "symptom": "IN_RANGE(block, first, 0) is true for every block at or past first, because first + 0 - 1 wraps. A write to the start of /f found the block unmapped, asked for it to be preallocated, and preallocation found it 'already backed' by the empty extent, skipped zero blocks to that extent's end and asked again. The write never returned; a read of /f returned three blocks the extent does not map.",
+  "fixed_by": "lwext4 0102 (docs/lwext4-changes.md) -- ext4_ext_check refuses a leaf with a zero-length extent, as the kernel's ext4_valid_extent does",
+  "reproduce": "build/bin/ext4dump <img> write /f x 0   # never returns without 0102; 'write: I/O error' with it",
+  "note_on_detection": "run_bounds_tests.sh, under a deadline. The hostile suite's own write script never writes into /f; its read verbs are what this row adds."
+}

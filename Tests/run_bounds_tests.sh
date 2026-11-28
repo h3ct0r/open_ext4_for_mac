@@ -670,6 +670,30 @@ else
   bad "hostile fixture 0032 unpacks"
 fi
 
+# An extent that covers no blocks (fixture 0034). Every block at or past its
+# start tested as inside it, so a write found its block "already backed",
+# skipped nothing and asked again: the write never came back. The nightly's
+# fuzzer met it as a 55-second timeout.
+if hostile_img 0034 "$ALIMG"; then
+  out=$(run_deadline 20 "$DUMP" "$ALIMG" write /f x 0 2>&1); rc=$?
+  if [ "$rc" -ge 124 ]; then
+    bad "a write into a file with a zero-length extent returns" "rc=$rc: it was still running after 20 s"
+  elif grep -q 'I/O error' <<<"$out"; then
+    ok "a write into a file with a zero-length extent returns, with an error"
+  else
+    bad "a write into a file with a zero-length extent returns, with an error" \
+        "rc=$rc: $(grep -v '^\[core' <<<"$out" | tail -1)"
+  fi
+  out=$(run_deadline 20 "$DUMP" "$ALIMG" cat /f 2>&1); rc=$?
+  if [ "$rc" -lt 124 ] && grep -q 'I/O error' <<<"$out"; then
+    ok "and a read of it is an error, not blocks the extent does not map"
+  else
+    bad "and a read of it is an error, not blocks the extent does not map" "rc=$rc"
+  fi
+else
+  bad "hostile fixture 0034 unpacks"
+fi
+
 # --- an attribute name that is only a prefix -----------------------------------
 echo
 echo "a POSIX ACL attribute that carries a name"

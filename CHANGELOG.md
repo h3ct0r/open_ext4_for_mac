@@ -35,6 +35,9 @@ headings to be edited into one.
   contents readable inside the file being written. The blocks are taken
   back now. On every format, a write cut short by a disk error no longer
   reports bytes that never landed.
+- A damaged file whose block map holds an entry of zero length no longer
+  hangs the driver when it is written to. Reading or writing such a file is
+  an I/O error now.
 - A disk that fails a read while a file is deleted, truncated or replaced
   no longer loses the space. The error was dropped -- the operation said it
   had succeeded and the blocks stayed marked in use until a repair. Now the
