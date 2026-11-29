@@ -38,6 +38,10 @@ headings to be edited into one.
 - A damaged file whose block map holds an entry of zero length no longer
   hangs the driver when it is written to. Reading or writing such a file is
   an I/O error now.
+- A damaged disk on which two of the bitmaps and inode tables share a block
+  mounts read-only, with a message that names them. It used to mount
+  read-write, and a write could then crash the driver or damage the disk
+  further.
 - A disk that fails a read while a file is deleted, truncated or replaced
   no longer loses the space. The error was dropped -- the operation said it
   had succeeded and the blocks stayed marked in use until a repair. Now the

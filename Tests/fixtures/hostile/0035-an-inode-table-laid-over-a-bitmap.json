@@ -1,0 +1,18 @@
+{
+  "id": "0035",
+  "slug": "an-inode-table-laid-over-a-bitmap",
+  "found_by": "the nightly's read-write fuzzer, 2026-11-29 (run 46260702411): crash-2871064fd93622fb28cb0560d170ffff6fd669af, a bus error in ext4_ext_insert_leaf (ext4_extent.c:1343) under ext4_extent_preallocate. Built by hand from the cause rather than minimized from the 5 MiB input.",
+  "base": "mke2fs -t ext4 -b 1024 -I 256 -N 520 -g 1024 -E lazy_itable_init=0,lazy_journal_init=0 on 5 MiB (five groups, journal, metadata_csum, flex_bg); e2fsck clean",
+  "edits": [
+    {
+      "what": "group 3's descriptor: bg_inode_table_lo",
+      "from": 347,
+      "to": 259,
+      "note": "259 is group 0's block bitmap, and the 26 blocks after it are the other bitmaps and group 0's inode table. Four bytes at file offset 2248; descriptor checksum re-stamped."
+    }
+  ],
+  "symptom": "Every descriptor points inside the volume and none at the superblock, so the gate passed it and it mounted read-write. An inode of group 3 is then a piece of a bitmap. In the nightly's input a new file was given such an inode; an allocation for it rewrote the file's own extent header, the tree's depth changed under the write, and the next insert indexed a two-entry path far past its end.",
+  "fixed_by": "the descriptor gate (Core/shim/ext4_probe.c) -- two of the bitmaps and inode tables sharing a block is read-only, by name. The kernel refuses the same volume through its block-validity map (overlapping system zones).",
+  "reproduce": "build/bin/ext4dump <img> probe   # USABLE without the rule; READ_ONLY, 'group 3's inode table and group 0's block bitmap share block 259' with it",
+  "note_on_detection": "run_bounds_tests.sh for the verdict and the sentence; this row for the write script leaving the image byte-identical."
+}

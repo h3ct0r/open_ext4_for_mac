@@ -183,6 +183,15 @@ static uint32_t rd32(const uint8_t *p, size_t off)
  *   - none of them sits on the superblock or the descriptor table. Reading
  *     such a volume is harmless and the kernel allows it; writing rewrites
  *     the superblock as a bitmap. Read-only.
+ *   - no two of them share a block, within a group or across groups. This
+ *     one is the kernel's block-validity map rather than
+ *     ext4_check_descriptors: it refuses overlapping system zones. One
+ *     group's inode table laid over another's bitmap passes every rule above,
+ *     and then a new file's inode IS bitmap: an allocation for the file
+ *     rewrote the file's own extent header, and the next insert indexed its
+ *     path at a depth the path was never built for (the nightly's
+ *     crash-2871064f, 2026-11-29; hostile fixture 0035). Read-only, for the
+ *     same reason as the rule before it.
  *
  * Read straight off the device rather than through lwext4, because this runs
  * before there is a mount -- and the group count is the kernel's, not
@@ -194,6 +203,18 @@ static uint32_t rd32(const uint8_t *p, size_t off)
  * with the sentence in `why`. A descriptor block that cannot be read passes:
  * the mount is about to fail on the same block and will say so better.
  */
+struct desc_span {
+    uint64_t at, len;
+    uint32_t group;
+    uint8_t  kind;
+};
+
+static int desc_span_cmp(const void *a, const void *b)
+{
+    const struct desc_span *x = a, *y = b;
+    return (x->at > y->at) - (x->at < y->at);
+}
+
 static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
                                    const ext4b_probe_info *info,
                                    char *why, size_t why_len)
@@ -219,6 +240,14 @@ static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
     uint8_t *blk = malloc(bs);
     if (!blk)
         return 0;
+
+    /* Every span that passes, for the overlap rule. Twenty bytes a span and
+     * three spans a group: 3 MB for a 16 TiB volume. Without the memory the
+     * rule is skipped, like the gate itself two lines up. */
+    struct desc_span *spans = NULL;
+    size_t nspans = 0;
+    if (groups <= SIZE_MAX / (3 * sizeof(*spans)))
+        spans = malloc((size_t)groups * 3 * sizeof(*spans));
 
     int verdict = 0;
     for (uint64_t g = 0; g < groups; g++) {
@@ -249,8 +278,16 @@ static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
                          (unsigned long long)g, name[k],
                          (unsigned long long)at[k],
                          flex ? "the volume" : "its group");
+                free(spans);
                 free(blk);
                 return 1;
+            }
+            if (spans) {
+                spans[nspans].at = at[k];
+                spans[nspans].len = span;
+                spans[nspans].group = (uint32_t)g;
+                spans[nspans].kind = (uint8_t)k;
+                nspans++;
             }
             if (at[k] <= table_last && verdict == 0) {
                 snprintf(why, why_len,
@@ -264,6 +301,27 @@ static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
         }
     }
 
+    /* Only a table read to its end: a descriptor block that could not be
+     * read leaves the rest unjudged, as it does above. */
+    if (spans && verdict == 0 && nspans == (size_t)groups * 3) {
+        static const char *const name[3] = { "block bitmap", "inode bitmap",
+                                             "inode table" };
+        qsort(spans, nspans, sizeof(*spans), desc_span_cmp);
+        for (size_t i = 1; i < nspans; i++) {
+            const struct desc_span *p = &spans[i - 1], *q = &spans[i];
+            if (q->at < p->at + p->len) {
+                snprintf(why, why_len,
+                         "group %u's %s and group %u's %s share block %llu "
+                         "(the group descriptors are damaged; e2fsck is the fix)",
+                         p->group, name[p->kind], q->group, name[q->kind],
+                         (unsigned long long)q->at);
+                verdict = 2;
+                break;
+            }
+        }
+    }
+
+    free(spans);
     free(blk);
     return verdict;
 }

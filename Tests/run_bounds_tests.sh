@@ -594,6 +594,35 @@ else
   echo "  (this mke2fs cannot make the geometry; cells skipped)"
 fi
 
+# Two structures on one block. Each descriptor can be possible alone -- inside
+# the volume, off the superblock -- while one group's inode table lies over
+# another's bitmap, and then an inode is a piece of bitmap: the nightly's
+# fuzzer wrote to a new file there and an allocation rewrote the file's own
+# extent header (hostile fixture 0035). The kernel refuses such a volume
+# through its block-validity map.
+if gunzip -c "$ROOT/Tests/fixtures/hostile/"0035-*.img.gz > "$DGIMG" 2>/dev/null; then
+  v=$("$DUMP" "$DGIMG" probe 2>&1 | awk '/^verdict:/{print $2}')
+  n=$("$DUMP" "$DGIMG" probe 2>&1 | sed -n 's/^note: *//p' | head -1)
+  case "$v:$n" in
+    READ_ONLY:*"inode table"*"block bitmap"*"share block"*) ok "an inode table laid over a bitmap mounts read-only, never read-write ($n)" ;;
+    *) bad "an inode table laid over a bitmap mounts read-only, never read-write" "verdict=$v: $n" ;;
+  esac
+  ov_before=$(md5 -q "$DGIMG" 2>/dev/null || md5sum "$DGIMG" | cut -d' ' -f1)
+  {
+    echo "mkdir /d"
+    ov_i=1
+    while [ $ov_i -le 30 ]; do echo "create /d/n$ov_i"; echo "write /d/n$ov_i 0123456789 0"; ov_i=$((ov_i+1)); done
+  } | EXT4DUMP_SCRIPT_CONTINUE=1 run_deadline 40 "$DUMP" "$DGIMG" script - >/dev/null 2>&1; rc=$?
+  ov_after=$(md5 -q "$DGIMG" 2>/dev/null || md5sum "$DGIMG" | cut -d' ' -f1)
+  if [ "$rc" -lt 124 ] && [ "$ov_before" = "$ov_after" ]; then
+    ok "and thirty creates and writes leave it byte-identical"
+  else
+    bad "and thirty creates and writes leave it byte-identical" "rc=$rc; $([ "$ov_before" = "$ov_after" ] && echo unchanged || echo "the image changed")"
+  fi
+else
+  bad "hostile fixture 0035 unpacks"
+fi
+
 # --- the allocators do not hand out what the filesystem lives in ---------------
 echo
 echo "allocators and a damaged bitmap"
