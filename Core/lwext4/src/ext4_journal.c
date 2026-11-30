@@ -1731,6 +1731,16 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 	struct jbd_sb *sb = &jbd_fs->sb;
 	uint32_t start_trans_id, this_trans_id;
 	uint32_t start_block, this_block;
+	/* How far the walk has gone round the log ring. A descriptor's tags
+	 * move this_block past its data, and a run of them can step over
+	 * start_block and circle a cycle that never meets it: a two-block log
+	 * whose descriptor carried an odd tag count came back to itself on
+	 * every lap, with no commit to change the sequence it was matched
+	 * against. Once the walk has covered the ring it has seen every block
+	 * the log can hold, which is where `this_block == start_block` stopped
+	 * a healthy log anyway. */
+	const uint32_t ring = jbd_get32(sb, maxlen) - jbd_get32(sb, first);
+	uint64_t travelled = 0;
 
 	/* We start iterating valid blocks in the whole journal.*/
 	start_trans_id = this_trans_id = jbd_get32(sb, sequence);
@@ -1748,6 +1758,7 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 		struct ext4_block block;
 		struct jbd_bhdr *header;
 		bool from_wnd = false;
+		const uint32_t at = this_block;
 		/* If we are not scanning for the last
 		 * valid transaction in the journal,
 		 * we will stop when we reach the end of
@@ -1900,7 +1911,17 @@ static int jbd_iterate_log(struct jbd_fs *jbd_fs,
 			jbd_block_set(jbd_fs, &block);
 		this_block++;
 		wrap(sb, this_block);
-		if (this_block == start_block)
+		/* Each step wraps into [first, maxlen), so the step is the
+		 * distance round the ring, and a step of zero went the whole
+		 * way round. (jbd_get_fs keeps `start` below maxlen but not
+		 * above first; from below, the first step only reads short.)
+		 * Every lap adds at least one, so the walk ends within `ring`
+		 * laps whatever the tags say. */
+		{
+			uint32_t step = (this_block + ring - at) % ring;
+			travelled += step ? step : ring;
+		}
+		if (this_block == start_block || travelled >= ring)
 			log_end = true;
 
 	}

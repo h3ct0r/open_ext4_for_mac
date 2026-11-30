@@ -723,6 +723,26 @@ else
   bad "hostile fixture 0034 unpacks"
 fi
 
+# A journal walk that circles (fixture 0036). The log walk stopped only on a
+# block that failed to match or on coming back to exactly its start block; a
+# two-block ring of descriptors with no commit, whose tags step over the start
+# every lap, matched for ever. A read-write mount replays, so it never
+# returned. A local run of the nightly's campaign met it as a 41-second
+# timeout.
+if hostile_img 0036 "$ALIMG"; then
+  out=$(run_deadline 20 "$DUMP" "$ALIMG" mkdir /x 2>&1); rc=$?
+  if [ "$rc" -ge 124 ]; then
+    bad "a journal whose descriptors circle its ring is replayed in bounded time" "rc=$rc: it was still running after 20 s"
+  elif grep -q 'journal replayed: 0 transaction(s)' <<<"$out"; then
+    ok "a journal whose descriptors circle its ring is replayed in bounded time, with nothing to replay"
+  else
+    bad "a journal whose descriptors circle its ring is replayed in bounded time, with nothing to replay" \
+        "rc=$rc: $(grep -v '^\[core' <<<"$out" | tail -1)"
+  fi
+else
+  bad "hostile fixture 0036 unpacks"
+fi
+
 # --- an attribute name that is only a prefix -----------------------------------
 echo
 echo "a POSIX ACL attribute that carries a name"

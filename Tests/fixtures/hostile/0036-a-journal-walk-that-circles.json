@@ -1,0 +1,32 @@
+{
+  "id": "0036",
+  "slug": "a-journal-walk-that-circles",
+  "found_by": "a local run of the nightly's campaign, read-write fuzzer, 2026-11-30: timeout-4cb90692274c85e142e638617fb226d442b432b8, 41 seconds in jbd_iterate_log under jbd_recover (the scan pass). Built by hand from the cause rather than minimized from the 4 MiB input, which differs from every seed in over a million bytes.",
+  "base": "mke2fs 1.47.4 -t ext4 -b 1024 -J size=1 -U 6a6f7572-6e61-6c00-0000-000000000036 -E hash_seed=<same> on 4 MiB (64bit, metadata_csum, flex_bg); the journal file's blocks 0, 1 and 2 are filesystem blocks 48, 49 and 51 (it is not contiguous; block 50 is the inode bitmap); e2fsck clean",
+  "edits": [
+    {
+      "what": "journal superblock (fs block 48)",
+      "to": "s_maxlen 3, s_first 1, s_start 1, s_sequence 7; features incompat revoke|64bit and nothing else, so no checksums",
+      "note": "a log ring of two blocks, 1 and 2, with an unreplayed log starting at 1"
+    },
+    {
+      "what": "journal block 1 (fs block 49)",
+      "to": "a descriptor block for transaction 7 with two 64-bit tags (targets 24 and 25), the second marked last",
+      "note": "the scan steps 1 -> 2 -> 1 over the tags (wrapping), then one block on, to 2"
+    },
+    {
+      "what": "journal block 2 (fs block 51)",
+      "to": "a descriptor block for transaction 7 with one tag (target 25)",
+      "note": "an odd tag count: 2 -> 1 over the tag, then one block on, back to 2"
+    },
+    {
+      "what": "filesystem superblock",
+      "to": "INCOMPAT_RECOVER set, checksum re-stamped",
+      "note": "so any read-write mount replays the log"
+    }
+  ],
+  "symptom": "jbd_iterate_log stopped only at a block without the journal magic, a sequence that did not match, or when this_block came back to exactly start_block. Here no commit ever advances the sequence, every block it reads is a matching descriptor, and the tags carry the walk over block 1 every lap: it read block 2 for ever. A read-write mount never returned.",
+  "fixed_by": "lwext4 0103 (docs/lwext4-changes.md) -- the walk counts the distance it has gone round the ring and stops once it has covered it",
+  "reproduce": "build/bin/ext4dump <img> mkdir /x   # never returns without 0103; replays '0 transaction(s)' with it",
+  "note_on_detection": "run_bounds_tests.sh, under a deadline. The hostile suite's verbs are read-only mounts, which do not replay."
+}
