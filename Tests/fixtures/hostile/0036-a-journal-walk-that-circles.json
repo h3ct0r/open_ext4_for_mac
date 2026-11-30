@@ -27,6 +27,7 @@
   ],
   "symptom": "jbd_iterate_log stopped only at a block without the journal magic, a sequence that did not match, or when this_block came back to exactly start_block. Here no commit ever advances the sequence, every block it reads is a matching descriptor, and the tags carry the walk over block 1 every lap: it read block 2 for ever. A read-write mount never returned.",
   "fixed_by": "lwext4 0103 (docs/lwext4-changes.md) -- the walk counts the distance it has gone round the ring and stops once it has covered it",
-  "reproduce": "build/bin/ext4dump <img> mkdir /x   # never returns without 0103; replays '0 transaction(s)' with it",
+  "also": "Once 0103 let it replay, the two-block log could not hold one mkdir: the commit failed with ENOSPC, the mkdir reported 'no space left on device', and the directory reached the volume unjournaled at unmount. lwext4 0104 refuses to write through a log under the kernel's 1024-block minimum, after replay, as the kernel's journal_reset does.",
+  "reproduce": "build/bin/ext4dump <img> mkdir /x   # never returns without 0103; with 0103 and 0104 it replays '0 transaction(s)' and refuses the read-write mount ('journal too short')",
   "note_on_detection": "run_bounds_tests.sh, under a deadline. The hostile suite's verbs are read-only mounts, which do not replay."
 }

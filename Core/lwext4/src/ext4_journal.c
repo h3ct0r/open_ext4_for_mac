@@ -2072,9 +2072,29 @@ int jbd_journal_start(struct jbd_fs *jbd_fs,
 		      struct jbd_journal *journal)
 {
 	int r;
-	uint32_t features_incompatible =
-			ext4_get32(&jbd_fs->inode_ref.fs->sb,
-				   features_incompatible);
+	uint32_t features_incompatible;
+
+	/* The kernel's minimum (JBD2_MIN_JOURNAL_BLOCKS), checked where the
+	 * kernel checks it: after recovery, before the log is written to
+	 * (journal_reset, "Journal too short"). Nothing here can commit a
+	 * transaction into less. A log of two blocks did not fit one mkdir:
+	 * the commit failed with ENOSPC, the caller was told the mkdir had
+	 * failed, and the transaction's blocks -- never freed, so still
+	 * dirty in the cache -- went to their homes at unmount, unjournaled.
+	 * The directory was there. mke2fs and our mkfs never make less. */
+	{
+		uint64_t first = jbd_get32(&jbd_fs->sb, first);
+		uint64_t maxlen = jbd_get32(&jbd_fs->sb, maxlen);
+		if (first + 1024 > maxlen + 1) {
+			ext4_dbg(DEBUG_JBD, DBG_WARN "journal too short to "
+				 "write through: blocks %" PRIu64 "-%" PRIu64
+				 ", the minimum is 1024\n", first, maxlen);
+			return EINVAL;
+		}
+	}
+
+	features_incompatible = ext4_get32(&jbd_fs->inode_ref.fs->sb,
+					   features_incompatible);
 	features_incompatible |= EXT4_FINCOM_RECOVER;
 	ext4_set32(&jbd_fs->inode_ref.fs->sb,
 			features_incompatible,

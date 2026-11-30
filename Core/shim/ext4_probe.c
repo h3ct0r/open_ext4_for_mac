@@ -735,6 +735,12 @@ int ext4b_format(ext4b_device *dev, const ext4b_format_options *opts)
     if (opts->generation == 2 && opts->journal)
         return EINVAL;
 
+    /* Below the kernel's 1024-block minimum the journal cannot be written
+     * through, by Linux or by jbd_journal_start: a volume nobody could
+     * mount read-write. 0 means computed, which is never less. */
+    if (opts->journal && opts->journal_blocks != 0 && opts->journal_blocks < 1024)
+        return EINVAL;
+
     switch (opts->block_size) {
     case 0: case 1024: case 2048: case 4096: break;
     default: return EINVAL;

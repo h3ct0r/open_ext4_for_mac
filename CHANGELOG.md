@@ -41,6 +41,10 @@ headings to be edited into one.
 - A damaged journal whose records lead back round on themselves no longer
   hangs the driver when the disk is mounted for writing. Replaying it now
   ends after one pass over the journal.
+- A disk whose journal is shorter than Linux's minimum (1024 blocks) is
+  replayed and then refused for writing, as Linux refuses it; it can still
+  be mounted read-only. Writing through one could report that a change had
+  failed and make it anyway. Formatting with such a journal is refused.
 - A damaged disk on which two of the bitmaps and inode tables share a block
   mounts read-only, with a message that names them. It used to mount
   read-write, and a write could then crash the driver or damage the disk

@@ -739,6 +739,26 @@ if hostile_img 0036 "$ALIMG"; then
     bad "a journal whose descriptors circle its ring is replayed in bounded time, with nothing to replay" \
         "rc=$rc: $(grep -v '^\[core' <<<"$out" | tail -1)"
   fi
+  # And its log is two blocks, which cannot hold one transaction. The mkdir
+  # used to report ENOSPC and then land anyway, unjournaled, at unmount
+  # (lwext4 0104): the kernel refuses to write through a log under 1024 blocks
+  # after replaying it, and so does the mount now.
+  if grep -q 'journal too short' <<<"$out" && ! grep -q '^created inode' <<<"$out"; then
+    ok "and a journal too short to hold a transaction refuses the read-write mount after replay"
+  else
+    bad "and a journal too short to hold a transaction refuses the read-write mount after replay" \
+        "$(grep -v '^\[core' <<<"$out" | tail -1)"
+  fi
+  if ! debugfs -R "ls /" "$ALIMG" 2>/dev/null | grep -qw x; then
+    ok "and the mkdir it refused is not on the volume afterwards"
+  else
+    bad "and the mkdir it refused is not on the volume afterwards" "/x exists"
+  fi
+  if e2fsck -fn "$ALIMG" >/dev/null 2>&1; then
+    ok "and the volume is e2fsck-clean"
+  else
+    bad "and the volume is e2fsck-clean" "$(e2fsck -fn "$ALIMG" 2>&1 | grep -vE '^(Pass|e2fsck)' | head -2)"
+  fi
 else
   bad "hostile fixture 0036 unpacks"
 fi

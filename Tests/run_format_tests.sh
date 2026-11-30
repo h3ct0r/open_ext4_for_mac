@@ -128,6 +128,22 @@ else
   bad "ext3 is created with a journal"
 fi
 
+# Below the kernel's 1024-block minimum a journal cannot be written through, by
+# Linux or by us (lwext4 0104): such a volume would never mount read-write.
+blank "$img" 128
+if EXT4DUMP_JOURNAL_BLOCKS=1023 "$DUMP" "$img" format 4 1024 SHORTJ >/dev/null 2>&1; then
+  bad "a journal under the 1024-block minimum is refused at format" "format 4 with 1023 journal blocks succeeded"
+else
+  ok "a journal under the 1024-block minimum is refused at format"
+fi
+blank "$img" 128
+if EXT4DUMP_JOURNAL_BLOCKS=1024 "$DUMP" "$img" format 4 1024 MINJ >/dev/null 2>&1 \
+   && dumpe2fs -h "$img" 2>/dev/null | grep -qiE "^(total )?journal size: *1024k"; then
+  ok "and the minimum itself is accepted"
+else
+  bad "and the minimum itself is accepted" "$(dumpe2fs -h "$img" 2>/dev/null | grep -iE '^(total )?journal size')"
+fi
+
 # An ext4 volume without metadata_csum is a 2010 filesystem: no CRC between a
 # flipped bit in a group descriptor and silently wrong accounting. mke2fs has
 # enabled it by default for years, and the driver already mounts and writes
