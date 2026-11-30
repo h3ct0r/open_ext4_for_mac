@@ -59,6 +59,10 @@ trap 'rm -f "$body"' EXIT
     echo ""
     # The sanitizer's one-line verdict and the top of its stack say more than
     # any job name. Pulled per failed job; a log that is gone is skipped.
+    # A job log echoes each step's script, so `::error::` there is source text
+    # (it once quoted setup-macos's Xcode message on a fuzzer crash); the
+    # runner's own error lines read `##[error]`. Fork mode prints no SUMMARY,
+    # so the sanitizer's `==ERROR:` line and fuzz-check's listing carry it.
     for job in $(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --paginate \
                      --jq '.jobs[] | select(.conclusion == "failure") | .id'); do
         # --allow-escape-sequences: gh refuses to print a response with the
@@ -67,7 +71,7 @@ trap 'rm -f "$body"' EXIT
                   "repos/$GH_REPO/actions/jobs/$job/logs" 2>/dev/null) || continue
         hits=$(printf '%s\n' "$log" \
                  | sed -E 's/^[0-9TZ:.-]+ //; s/\x1b\[[0-9;]*m//g' \
-                 | grep -E 'SUMMARY: |Test unit written to|^    #[0-4] |FAIL  |::error::' \
+                 | grep -E 'SUMMARY: |==ERROR: |Test unit written to|^    #[0-4] |FAIL  |^-rw.* (crash|timeout|oom|leak)-|^##\[error\]' \
                  | head -20) || true
         if [ -n "$hits" ]; then
             echo '```'
