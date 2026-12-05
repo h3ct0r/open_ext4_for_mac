@@ -101,9 +101,18 @@ jobs:
         if: always() && steps.campaign.outcome != 'skipped'
         run: bash scripts/fuzz_coverage.sh
 
+      # An oom- artifact is re-run alone first, as the soak does: libFuzzer
+      # names the unit it was mutating when the process crossed the RSS
+      # limit, and a process holding the corpus crosses it on any unit. The
+      # nights of 12-04 and 12-05 were red on four such files, each at 2561-
+      # 2760 MB of 2560; alone, each ran in under 25 ms and 110 MB. One that
+      # reproduces stays, and fuzz-check fails on it.
       - name: any artifact with an input is a failure
         if: always() && steps.campaign.outcome != 'skipped'
-        run: make fuzz-check
+        run: |
+          make fuzz-triage-oom FUZZ_CC='${{ steps.cc.outputs.fuzz_cc }}' 2>&1 \
+            | tee .fuzz/logs/triage-oom.txt || true
+          make fuzz-check
 
       # Only a corpus that merged and fits its budget is kept, and keeping it
       # retires every other corpus cache: one entry, not one per night.
