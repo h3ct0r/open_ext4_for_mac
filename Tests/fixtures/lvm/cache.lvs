@@ -1,0 +1,6 @@
+[cpool] cache-pool
+[cpool_cdata] linear
+[cpool_cmeta] linear
+data cache
+[data_corig] linear
+[lvol0_pmspare] linear

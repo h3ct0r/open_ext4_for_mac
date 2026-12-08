@@ -175,7 +175,15 @@ final class Ext4Notifier {
         let content = UNMutableNotificationContent()
         content.title = Ext4Notifier.title(for: e)
         var body = e.reason
-        if let advice = Ext4Events.advice(for: e.kind) {
+        // FSKit presents one volume per device: the person who expected
+        // another logical volume is told which ones were left, and as what.
+        if let passed = e.passedOver, !passed.isEmpty {
+            body += "\nNot mounted: " + passed.joined(separator: ", ") + "."
+        }
+        // By the event, not its kind: the reason decides which advice is true
+        // (see Ext4Events.advice), and the kind alone told the owner of a
+        // disk that is not ext at all about "an ext4 feature".
+        if let advice = Ext4Events.advice(for: e) {
             body += "\n" + advice.replacingOccurrences(of: "\n  ", with: " ")
         }
         content.body = body

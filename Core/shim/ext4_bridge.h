@@ -115,6 +115,9 @@ typedef struct {
     bool     needs_recovery;
     int      generation;       /* 2, 3 or 4 — which ext generation       */
     char     unsupported[128]; /* human-readable reason, when applicable */
+    char     foreign[48];      /* NOT_EXT only: what is here instead, when
+                                * it is something with a name ("an LVM
+                                * physical volume"); empty otherwise      */
 } ext4b_probe_info;
 
 /*
@@ -152,6 +155,10 @@ typedef struct {
  * The device must not be mounted. On success the volume is left consistent and
  * unmounted; the caller is responsible for having established that overwriting
  * this device is what the user asked for.
+ *
+ * EEXIST, writing nothing, when the device is an LVM physical volume: that
+ * would destroy every logical volume in the group, which no request to format
+ * one volume can have meant.
  */
 int ext4b_format(ext4b_device *dev, const ext4b_format_options *opts);
 

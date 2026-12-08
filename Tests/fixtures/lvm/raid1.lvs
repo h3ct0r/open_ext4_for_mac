@@ -1,0 +1,5 @@
+data raid1
+[data_rimage_0] linear
+[data_rimage_1] linear
+[data_rmeta_0] linear
+[data_rmeta_1] linear

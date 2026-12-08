@@ -75,6 +75,11 @@ stage enospc         bash Tests/run_enospc_tests.sh
 stage csum           bash Tests/run_csum_tests.sh
 stage fragmentation  bash Tests/run_fragmentation_tests.sh
 
+# ext in an LVM2 logical volume, read-only. The committed fixtures were made
+# by LVM and read by Linux, so this runs here in full; only the LVM-in-LUKS
+# section wants Docker, and it skips alone.
+stage lvm            bash Tests/run_lvm_tests.sh
+
 # Mutated images against the offline driver. Needs no special toolchain, which
 # is why it can be here at all -- the in-process libFuzzer harness gets its
 # own job, so a runner without the runtime cannot turn this one red.

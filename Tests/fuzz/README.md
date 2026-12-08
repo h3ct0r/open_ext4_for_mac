@@ -34,6 +34,17 @@ which inputs are interesting.
     Tests/run_fuzz_regressions_tests.sh   every past finding, run again
     Tests/fixtures/hostile/       the past findings themselves
 
+    tools/fuzz/lvm_fuzz.c         the LVM2 metadata reader's own target
+                                  (Core/lvm): each input as a device, as
+                                  metadata text, and as text placed in a
+                                  ring this harness builds with every
+                                  checksum right. `make fuzz-lvm`;
+                                  build/bin/lvm_replay runs it without
+                                  libFuzzer, and Tests/run_lvm_tests.sh
+                                  replays every LVM fixture through it
+    tools/fuzz/lvm.dict           LVM's magics and metadata vocabulary
+    Tests/fuzz/make_lvm_seeds.sh  seeds from Tests/fixtures/lvm
+
     scripts/fuzz_build.sh         build the harness, or exit 77 saying why
     scripts/fuzz_coverage.sh      the gate: is the campaign still reaching
                                   the code it was aimed at?

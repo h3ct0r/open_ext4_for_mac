@@ -246,6 +246,79 @@ else
     *) bad "and carries the core's own line through" "$out" ;;
   esac
 
+  # A refusal is three different situations, and the advice has to be true of
+  # the one at hand. A disk that is not ext at all -- an LVM physical volume
+  # inside a LUKS container, 2026-12-08 -- was told it "uses an ext4 feature
+  # Ext4Mac does not support". The reasons here are the extension's own
+  # (Ext4FileSystem.notExtReason); the advice keys on their wording.
+  D2=$(newdir advice)
+  "$PROBE" write "$D2" refused disk13s3 "" \
+      "the encrypted container holds an LVM physical volume, not an ext filesystem" >/dev/null
+  out=$("$APP" last-error disk13s3 "$D2" 2>&1)
+  case "$out" in
+    *"ext4 feature"*) bad "a disk that is not ext is not told about an ext4 feature" "$out" ;;
+    *"ext2, ext3 and ext4 volumes only"*"not damaged"*)
+      ok "a disk that is not ext is not told about an ext4 feature" ;;
+    *) bad "a disk that is not ext is not told about an ext4 feature" "$out" ;;
+  esac
+  "$PROBE" write "$D2" refused disk13s4 "" \
+      "the encrypted container unlocked, but nothing recognisable as ext2, ext3 or ext4 is inside" >/dev/null
+  out=$("$APP" last-error disk13s4 "$D2" 2>&1)
+  case "$out" in
+    *"not damaged"*|*"ext4 feature"*)
+      bad "a container with nothing recognisable inside is not called healthy" "$out" ;;
+    *"another kind of"*) ok "a container with nothing recognisable inside is not called healthy" ;;
+    *) bad "a container with nothing recognisable inside is not called healthy" "$out" ;;
+  esac
+  "$PROBE" write "$D2" refused disk13s5 "" "feature inline_data is not supported" >/dev/null
+  if "$APP" last-error disk13s5 "$D2" 2>&1 | grep -q "ext4 feature"; then
+    ok "and an unsupported feature still is"
+  else
+    bad "and an unsupported feature still is"
+  fi
+
+  # LVM, in Core/lvm's words. A layout the reader does not take is healthy
+  # and is said to be; metadata that contradicts itself is not, and its
+  # next step is LVM's checker, not e2fsck -- and neither is "an ext4
+  # feature". A logical volume mounted read-only says it is LVM's doing, and
+  # names the volumes it did not mount.
+  "$PROBE" write "$D2" refused disk14s1 "" \
+      "the LVM logical volume data is thin-provisioned, and Ext4Mac reads linear logical volumes only" >/dev/null
+  out=$("$APP" last-error disk14s1 "$D2" 2>&1)
+  case "$out" in
+    *"ext4 feature"*|*"e2fsck"*) bad "an LVM layout Ext4Mac does not read is called healthy" "$out" ;;
+    *"linear LVM logical volumes"*"not damaged"*) ok "an LVM layout Ext4Mac does not read is called healthy" ;;
+    *) bad "an LVM layout Ext4Mac does not read is called healthy" "$out" ;;
+  esac
+  "$PROBE" write "$D2" refused disk14s2 "" \
+      "the LVM metadata is damaged: the LVM metadata text's checksum does not match" >/dev/null
+  out=$("$APP" last-error disk14s2 "$D2" 2>&1)
+  case "$out" in
+    *"not damaged"*|*"e2fsck"*) bad "damaged LVM metadata is sent to LVM's checker" "$out" ;;
+    *"vgck"*) ok "damaged LVM metadata is sent to LVM's checker" ;;
+    *) bad "damaged LVM metadata is sent to LVM's checker" "$out" ;;
+  esac
+  "$PROBE" write "$D2" refused disk14s3 "" \
+      "the LVM logical volume root extends past the end of the device" >/dev/null
+  if "$APP" last-error disk14s3 "$D2" 2>&1 | grep -q "vgck"; then
+    ok "and so is a logical volume that runs off the device"
+  else
+    bad "and so is a logical volume that runs off the device"
+  fi
+  EVENT_PROBE_PASSED_OVER="swap_1 (swap)|home (ext4)" "$PROBE" write "$D2" degradedReadOnly disk14s4 "" \
+      "Ext4Mac reads LVM logical volumes but does not write them, so root in the volume group xubuntu-vg was mounted read-only" >/dev/null
+  out=$("$APP" last-error disk14s4 "$D2" 2>&1)
+  case "$out" in
+    *"passed:"*"swap_1 (swap), home (ext4)"*"every LVM logical volume"*)
+      ok "an LVM mount says why it is read-only, and what it passed over" ;;
+    *) bad "an LVM mount says why it is read-only, and what it passed over" "$out" ;;
+  esac
+  if "$PROBE" latest "$D2" disk14s1 | grep -q passedOver; then
+    bad "an event with nothing passed over carries no passedOver field"
+  else
+    ok "an event with nothing passed over carries no passedOver field"
+  fi
+
   # People paste all three spellings.
   "$PROBE" write "$D" refused disk11s2 "" "unsupported feature" >/dev/null
   if "$APP" last-error /dev/disk11s2 "$D" 2>&1 | grep -q "unsupported feature"; then

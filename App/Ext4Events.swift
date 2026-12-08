@@ -159,6 +159,9 @@ enum Ext4Events {
         out.append("kind:     \(e.kind.rawValue)")
         if let verdict = e.verdict { out.append("verdict:  \(verdict)") }
         out.append("reason:   \(e.reason)")
+        if let passed = e.passedOver, !passed.isEmpty {
+            out.append("passed:   \(passed.joined(separator: ", ")) -- the other logical volumes, not mounted")
+        }
         for (i, line) in e.bridge.enumerated() {
             out.append(i == 0 ? "core:     \(line)" : "          \(line)")
         }
@@ -191,6 +194,24 @@ enum Ext4Events {
         let damaged = reason.contains("e2fsck") || reason.contains("damaged")
                    || reason.contains("impossible") || reason.contains("checksum")
         let journal = reason.contains("journal") || reason.contains("replay")
+        // Not ext at all, in the extension's own words (notExtReason): a
+        // named other layout -- LVM -- or a container with nothing
+        // recognisable in it. Neither is "an ext4 feature", and only the
+        // first is known to be healthy.
+        let otherLayout = reason.contains("not an ext filesystem")
+        let unrecognised = reason.contains("nothing recognisable")
+        // LVM, in Core/lvm's words and Ext4FileSystem.lvmReadOnlyReason's: a
+        // layout this driver does not read, which is healthy, or metadata
+        // that contradicts itself, which is not -- and whose next step is
+        // LVM's own checker, not e2fsck. A physical volume named by the probe
+        // alone is `otherLayout`'s; a filesystem inside a logical volume that
+        // the ext probe refused is an ext question, and falls through.
+        let inLVM = reason.contains("LVM") && !otherLayout
+                 && !reason.contains("holds an ext filesystem")
+        let lvmDamaged = inLVM && (reason.contains("damaged") || reason.contains("past the end")
+                                   || reason.contains("do not add up")
+                                   || reason.contains("not on this physical volume"))
+        let lvmReadOnly = reason.contains("reads LVM logical volumes but does not write them")
         switch kind {
         case .locked:
             return "This volume is encrypted and locked, not broken.\n"
@@ -199,12 +220,37 @@ enum Ext4Events {
         case .keyRejected:
             return "The passphrase or key did not open the container. Another one might."
         case .refused:
+            if lvmDamaged {
+                return "The LVM metadata on this disk does not add up, so Ext4Mac left it\n"
+                     + "untouched. Check it on Linux with pvck and vgck before writing to it."
+            }
+            if inLVM {
+                return "Ext4Mac reads linear LVM logical volumes in a volume group on one disk,\n"
+                     + "and only read-only, so this one was left untouched. It is not damaged;\n"
+                     + "use it on Linux."
+            }
+            if otherLayout {
+                return "Ext4Mac mounts ext2, ext3 and ext4 volumes only, so this one was left\n"
+                     + "untouched. It is not damaged; use it on Linux."
+            }
+            if unrecognised {
+                return "Ext4Mac left this disk untouched. It may hold another kind of\n"
+                     + "filesystem; check it on Linux before changing anything on it."
+            }
             return damaged
                 ? "This driver will not touch this volume. Run e2fsck on a Linux machine\n"
                   + "and look at what it says before writing anything to it."
                 : "This disk uses an ext4 feature Ext4Mac does not support, so it was left\n"
                   + "untouched. It is not damaged; use it on Linux."
         case .replayRefused, .degradedReadOnly:
+            if lvmReadOnly {
+                return journal
+                    ? "Mounted read-only, as every LVM logical volume is here, and its journal\n"
+                      + "was not replayed: what you see may predate the last crash. Mount it\n"
+                      + "once on Linux to replay it."
+                    : "Mounted read-only, as every LVM logical volume is here. Your files can\n"
+                      + "be read and copied off; change them on Linux."
+            }
             return journal
                 ? "Mounted read-only, so what you see may predate the last crash.\n"
                   + "Replaying the journal needs a read-write mount, or e2fsck on Linux."

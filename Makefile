@@ -36,6 +36,7 @@ CONFIG        ?= release
 LWEXT4_DIR := Core/lwext4
 SHIM_DIR   := Core/shim
 CRYPTO_DIR := Core/crypto
+LVM_DIR    := Core/lvm
 
 # The rest is in mk/, one file per part, included IN THIS ORDER. The order is
 # load-bearing, not tidiness: make expands a rule's prerequisites as it reads

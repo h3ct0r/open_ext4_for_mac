@@ -131,10 +131,15 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
 
         switch info.verdict {
         case EXT4B_PROBE_NOT_EXT:
+            // An LVM2 physical volume: the filesystem is in one of its
+            // logical volumes. The probe has already named it.
+            if Self.foreign(info) != nil, let result = Self.probeLVM(bridge, luks: nil) {
+                return result
+            }
             // Nothing here looks like ext4 -- which is exactly what an
             // encrypted volume looks like, because the superblock is behind
             // the cipher. Check for a LUKS header before giving up.
-            return Self.probeLUKS(bridge)
+            return Self.probeLUKS(bridge, outer: info)
 
         case EXT4B_PROBE_UNSUPPORTED:
             Ext4Log.info("declining volume: \(Self.reason(info))")
@@ -167,8 +172,18 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
     /// Claiming a locked container is what makes unlocking possible at all:
     /// FSKit routes a device only to a module that recognised it, so declining
     /// here would mean never being asked about the volume again.
-    private static func probeLUKS(_ bridge: BlockDeviceBridge) -> FSProbeResult {
+    private static func probeLUKS(_ bridge: BlockDeviceBridge,
+                                  outer: ext4b_probe_info) -> FSProbeResult {
         guard let (status, info) = bridge.probeLUKS() else {
+            // Neither ext nor encrypted. Usually there is nothing to add to
+            // that, and macOS says its own piece. When the probe could put a
+            // name to what is here, the owner hears it: this is a healthy
+            // disk that will never mount, and the system's "not readable"
+            // dialog offers to initialise it.
+            if let why = notExtReason(outer, insideLUKS: false) {
+                Ext4Log.info("declining volume: \(why)")
+                report(.refused, device: bridge.resource.bsdName, reason: why)
+            }
             return .notRecognized
         }
         guard status == LUKS_OK else {
@@ -233,9 +248,24 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
                     // Usable for the same reason as the plain case above.
                     return .usable(name: name(inner, or: info), containerID: container)
                 default:
-                    Ext4Log.info("declining volume inside LUKS: \(reason(inner))")
+                    // An LVM physical volume inside the container -- what
+                    // Ubuntu's encrypted install lays down. Its logical
+                    // volume is stacked on the cipher.
+                    if inner.verdict == EXT4B_PROBE_NOT_EXT, foreign(inner) != nil,
+                       let result = probeLVM(bridge, luks: info) {
+                        return result
+                    }
+                    // UNSUPPORTED brings its own sentence. NOT_EXT brings
+                    // none, and this line used to end at its colon: a
+                    // container that unlocked and held an LVM physical
+                    // volume was refused with an empty reason, under advice
+                    // about an ext4 feature it did not have.
+                    let why = inner.verdict == EXT4B_PROBE_NOT_EXT
+                        ? notExtReason(inner, insideLUKS: true) ?? reason(inner)
+                        : reason(inner)
+                    Ext4Log.info("declining volume inside LUKS: \(why)")
                     report(.refused, device: bridge.resource.bsdName, info: inner,
-                           uuid: Ext4LUKSKeys.uuidString(info), reason: reason(inner))
+                           uuid: Ext4LUKSKeys.uuidString(info), reason: why)
                     return .notRecognized
                 }
             }
@@ -243,6 +273,61 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
 
         Ext4Log.info("LUKS\(info.version) container, \(info.sector_size)B sectors, locked")
         return .usable(name: Ext4LUKS.name(info), containerID: container)
+    }
+
+    /// An LVM2 physical volume, on the device or inside an unlocked LUKS
+    /// container (`luks`): present the logical volume Core/lvm/lvm.h's rule
+    /// chooses, or decline with the sentence that says why none.
+    ///
+    /// Inside a container the identity stays the container's, as for any
+    /// volume inside one. Nil when there is no LVM label after all, so the
+    /// caller can go on to say what else it is.
+    private static func probeLVM(_ bridge: BlockDeviceBridge, luks: luks_info?) -> FSProbeResult? {
+        let device = bridge.resource.bsdName
+        switch bridge.openThroughLVM() {
+        case .notLVM:
+            return nil
+        case .refused(let why):
+            Ext4Log.info("declining LVM physical volume: \(why)")
+            report(.refused, device: device, luks: luks, reason: why)
+            return .notRecognized
+        case .opened(let lv):
+            var inner = ext4b_probe_info()
+            guard let dev = bridge.device, ext4b_probe(dev, &inner) == 0 else {
+                report(.refused, device: device, luks: luks,
+                       reason: "the LVM logical volume \(lv.name) could not be read")
+                return .notRecognized
+            }
+            guard inner.verdict == EXT4B_PROBE_USABLE || inner.verdict == EXT4B_PROBE_READ_ONLY else {
+                let why = "the LVM logical volume \(lv.name) holds an ext filesystem that "
+                        + "cannot be read: \(reason(inner))"
+                Ext4Log.info("declining LVM logical volume: \(why)")
+                report(.refused, device: device, info: inner, luks: luks, reason: why,
+                       passedOver: lv.passedOver)
+                return .notRecognized
+            }
+            // Usable even when the volume group is on writable media: the
+            // mount is read-only, which loadResource enforces and its record
+            // explains -- the same as a READ_ONLY verdict on a plain device.
+            let id = luks.flatMap { Ext4LUKS.containerID($0) } ?? containerID(inner)
+            return .usable(name: name(inner, in: lv), containerID: id)
+        }
+    }
+
+    /// The filesystem's own label, falling back to the logical volume's name.
+    private static func name(_ inner: ext4b_probe_info, in lv: BlockDeviceBridge.LogicalVolume) -> String {
+        var label = inner.label
+        let text = withUnsafeBytes(of: &label) { raw -> String in
+            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+        }.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? lv.name : text
+    }
+
+    /// Why a filesystem in a logical volume is mounted read-only. Ext4Events
+    /// keys on "LVM logical volumes"; change them together.
+    static func lvmReadOnlyReason(_ lv: BlockDeviceBridge.LogicalVolume) -> String {
+        "Ext4Mac reads LVM logical volumes but does not write them, so \(lv.name) "
+            + "in the volume group \(lv.group) was mounted read-only"
     }
 
     /// The filesystem's own label, falling back to the container's name when
@@ -372,9 +457,37 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
             throw error
         }
 
+        // An LVM2 physical volume, on the device or in the container just
+        // opened: the filesystem is in a logical volume, read through it.
+        var logical: BlockDeviceBridge.LogicalVolume?
+        var lvmRefusal: String?
+        if info.verdict == EXT4B_PROBE_NOT_EXT, Self.foreign(info) != nil {
+            switch bridge.openThroughLVM() {
+            case .notLVM:
+                break
+            case .refused(let why):
+                lvmRefusal = why
+            case .opened(let lv):
+                guard let inside = bridge.device else { throw Ext4Error.ioError }
+                dev = inside
+                logical = lv
+                info = ext4b_probe_info()
+                do {
+                    try Ext4Error.check(ext4b_probe(dev, &info), "probe")
+                } catch {
+                    Self.report(.mountFailed, device: device.bsdName,
+                                reason: "the superblock in the LVM logical volume \(lv.name) "
+                                        + "could not be read: \(Self.describe(error))",
+                                passedOver: lv.passedOver)
+                    bridge.close()
+                    throw error
+                }
+            }
+        }
+
         // A volume the probe only rates usable-but-limited must never be
-        // written, whatever the media allows.
-        let effectiveReadOnly = readOnly || info.verdict == EXT4B_PROBE_READ_ONLY
+        // written, whatever the media allows -- nor one in a logical volume.
+        let effectiveReadOnly = readOnly || info.verdict == EXT4B_PROBE_READ_ONLY || logical != nil
 
         guard info.verdict == EXT4B_PROBE_USABLE || info.verdict == EXT4B_PROBE_READ_ONLY else {
             // Not a refusal -- a load is not a mount. fskitd loads a resource
@@ -383,12 +496,15 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
             // The shell volume this returns can be formatted and checked but
             // fails activation, which is where an actual mount of
             // unrecognised media now gets the ENOTSUP the load used to give.
+            let luks = bridge.isEncrypted ? bridge.probeLUKS()?.1 : nil
             bridge.close()
-            Ext4Log.info("no mountable filesystem (\(Self.reason(info))); "
+            Ext4Log.info("no mountable filesystem (\(lvmRefusal ?? Self.reason(info))); "
                          + "loaded for maintenance only")
-            if info.verdict == EXT4B_PROBE_UNSUPPORTED {
+            if let lvmRefusal {
+                Self.report(.refused, device: device.bsdName, luks: luks, reason: lvmRefusal)
+            } else if info.verdict == EXT4B_PROBE_UNSUPPORTED {
                 Self.report(.refused, device: device.bsdName, info: info,
-                            reason: Self.reason(info))
+                            reason: Self.reason(info), passedOver: logical?.passedOver)
             } else {
                 Self.report(.unformatted, device: device.bsdName,
                             reason: "nothing recognisable as ext2, ext3 or ext4 here")
@@ -428,9 +544,13 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
             // either means the files predate the last crash, which the
             // core's own line in bridge[] says. Recorded when the volume
             // activates, not here: see `readOnlyReport`.
-            let why = mediaWritable ? Self.reason(info) : "the device is read-only"
+            var why = mediaWritable ? Self.reason(info) : "the device is read-only"
+            if let logical {
+                why = Self.lvmReadOnlyReason(logical)
+                    + (info.verdict == EXT4B_PROBE_READ_ONLY ? "; \(Self.reason(info))" : "")
+            }
             volume.readOnlyReport = (info.needs_recovery ? "\(why); its journal was not replayed" : why,
-                                     Ext4Log.recentCoreLines())
+                                     Ext4Log.recentCoreLines(), logical?.passedOver)
         }
         state.withLock {
             $0.bridge = bridge
@@ -444,7 +564,8 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         containerStatus = FSContainerStatus.ready
 
         Ext4Log.info("mounted ext\(info.generation) volume \(effectiveReadOnly ? "read-only" : "read-write")"
-                     + "\(bridge.isEncrypted ? " (encrypted)" : ""), "
+                     + "\(bridge.isEncrypted ? " (encrypted)" : "")"
+                     + "\(logical.map { " (LVM \($0.group)/\($0.name))" } ?? ""), "
                      + "\(info.block_count) blocks of \(info.block_size)B")
         return volume
     }
@@ -555,6 +676,37 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         }
     }
 
+    /// What the probe found in place of an ext superblock, when it has a name.
+    static func foreign(_ info: ext4b_probe_info) -> String? {
+        var text = info.foreign
+        let name = withUnsafeBytes(of: &text) { raw -> String in
+            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+        }
+        return name.isEmpty ? nil : name
+    }
+
+    /// Why a volume with no ext superblock was declined, for its owner.
+    ///
+    /// Outside a container there is a sentence only when the probe named
+    /// what it found: unnamed media that is not ext is every blank stick,
+    /// and a notice for each would bury the ones that matter. Inside one
+    /// there is always a sentence, because the container was claimed and
+    /// unlocked and then nothing mounted. Ext4Events.advice keys on these
+    /// phrases; change them together.
+    static func notExtReason(_ info: ext4b_probe_info, insideLUKS: Bool) -> String? {
+        switch (foreign(info), insideLUKS) {
+        case let (what?, true):
+            return "the encrypted container holds \(what), not an ext filesystem"
+        case let (what?, false):
+            return "this is \(what), not an ext filesystem"
+        case (nil, true):
+            return "the encrypted container unlocked, but nothing recognisable "
+                 + "as ext2, ext3 or ext4 is inside"
+        case (nil, false):
+            return nil
+        }
+    }
+
     // MARK: - Saying what happened
 
     /// Which build wrote the event. The same stamp `Ext4Mac version` prints,
@@ -579,7 +731,8 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
                        luks: luks_info? = nil,
                        uuid: String? = nil,
                        reason: String,
-                       lines: [String]? = nil) {
+                       lines: [String]? = nil,
+                       passedOver: [String]? = nil) {
         var id = uuid
         var label: String?
         var verdict: String?
@@ -595,7 +748,8 @@ final class Ext4FileSystem: FSUnaryFileSystem, FSUnaryFileSystemOperations {
         }
         let event = VolumeEvent(kind: kind, device: device, uuid: id, label: label,
                                 verdict: verdict, reason: reason,
-                                bridge: lines ?? Ext4Log.recentCoreLines(), build: buildID)
+                                bridge: lines ?? Ext4Log.recentCoreLines(), build: buildID,
+                                passedOver: passedOver?.isEmpty == false ? passedOver : nil)
         guard let directory = VolumeEventStore.directoryFromInsideTheSandbox() else {
             Ext4Log.error("no events directory to record \(kind.rawValue) for \(device)")
             return

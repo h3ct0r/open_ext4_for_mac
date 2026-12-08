@@ -9,6 +9,7 @@
 
 #include "ext4_bridge.h"
 #include "luks.h"
+#include "lvm.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -1054,6 +1055,95 @@ static luks_device *open_luks(file_ctx *fc, const char *keyfile, bool writable,
     return d;
 }
 
+/*
+ * `lvm`: what the LVM reader makes of a physical volume -- the group, each
+ * logical volume with its segments, and which one the extension would mount
+ * and why. Field per line, so the suites can pick one out.
+ */
+static int cmd_lvm(void *ctx, ext4b_read_fn rd, uint64_t dev_bytes, uint32_t bs)
+{
+    char why[LVM_REASON_MAX];
+    lvm_vg *vg = NULL;
+    lvm_status st = lvm_read(ctx, rd, dev_bytes, &vg, why, sizeof why);
+    if (!vg) {
+        printf("refused: %s\n", why[0] ? why : lvm_strstatus(st));
+        return 1;
+    }
+    printf("volume group: %s\n", lvm_vg_name(vg));
+    printf("extent size: %llu\n", (unsigned long long)lvm_vg_extent_sectors(vg));
+    printf("data offset: %llu\n", (unsigned long long)lvm_vg_data_offset(vg));
+    printf("physical extents: %llu\n", (unsigned long long)lvm_vg_pe_count(vg));
+    printf("physical volumes: %u\n", lvm_vg_pv_count(vg));
+    for (uint32_t i = 0; i < lvm_vg_lv_count(vg); i++)
+        printf("lv %s %s %llu extents%s\n", lvm_lv_name(vg, i), lvm_lv_kind(vg, i),
+               (unsigned long long)lvm_lv_extents(vg, i),
+               lvm_lv_visible(vg, i) ? "" : " (hidden)");
+    for (uint32_t i = 0; i < lvm_vg_lv_count(vg); i++) {
+        if (!lvm_lv_visible(vg, i))
+            continue;
+        for (uint32_t k = 0; k < lvm_lv_segment_count(vg, i); k++) {
+            uint64_t le, n, pe;
+            if (lvm_lv_segment(vg, i, k, &le, &n, &pe))
+                printf("segment %s %llu %llu %llu\n", lvm_lv_name(vg, i),
+                       (unsigned long long)le, (unsigned long long)n,
+                       (unsigned long long)pe);
+        }
+    }
+    lvm_choice c;
+    lvm_status cs = lvm_choose(vg, ctx, rd, bs, &c);
+    lvm_vg_free(vg);
+    if (cs == LVM_OK && c.index >= 0)
+        printf("chosen: %s (%s)\n", c.name, c.rule);
+    else
+        printf("refused: %s\n", c.reason);
+    if (c.passed_over[0])
+        printf("passed over: %s\n", c.passed_over);
+    return (cs == LVM_OK && c.index >= 0) ? 0 : 1;
+}
+
+/*
+ * EXT4DUMP_LV: put the logical volume `name` ("auto": the one the extension
+ * would choose) between lwext4 and whatever is below -- the image, or the
+ * LUKS payload. Refusals go to stderr as "lvm: <why>".
+ */
+static lvm_device *open_lv(void *ctx, ext4b_read_fn rd, uint64_t dev_bytes,
+                           uint32_t bs, const char *name)
+{
+    char why[LVM_REASON_MAX];
+    lvm_vg *vg = NULL;
+    lvm_status st = lvm_read(ctx, rd, dev_bytes, &vg, why, sizeof why);
+    if (!vg) {
+        fprintf(stderr, "lvm: %s\n", why[0] ? why : lvm_strstatus(st));
+        return NULL;
+    }
+    int32_t lv = -1;
+    if (strcmp(name, "auto") == 0) {
+        lvm_choice c;
+        if (lvm_choose(vg, ctx, rd, bs, &c) == LVM_OK && c.index >= 0) {
+            lv = c.index;
+            fprintf(stderr, "[lvm] %s/%s (%s)%s%s\n", c.vg_name, c.name, c.rule,
+                    c.passed_over[0] ? "; passed over: " : "", c.passed_over);
+        } else {
+            fprintf(stderr, "lvm: %s\n", c.reason);
+        }
+    } else {
+        lv = lvm_vg_find_lv(vg, name);
+        if (lv < 0)
+            fprintf(stderr, "lvm: no logical volume named %s in the LVM volume group %s\n",
+                    name, lvm_vg_name(vg));
+        else
+            fprintf(stderr, "[lvm] %s/%s\n", lvm_vg_name(vg), name);
+    }
+    lvm_device *d = NULL;
+    if (lv >= 0) {
+        d = lvm_device_open(ctx, rd, vg, (uint32_t)lv, why, sizeof why);
+        if (!d)
+            fprintf(stderr, "lvm: %s\n", why);
+    }
+    lvm_vg_free(vg);
+    return d;
+}
+
 static bool is_write_cmd(const char *c)
 {
     static const char *w[] = { "prealloc", "trim",
@@ -1587,6 +1677,11 @@ int main(int argc, char **argv)
             "                     (not e2fsck: no repair, no allocation data)\n"
             "  decrypt <out>      write the decrypted payload to a file\n"
             "                     (needs EXT4DUMP_LUKS_KEYFILE)\n"
+            "  lvm                the LVM volume group on a physical volume:\n"
+            "                     its logical volumes and segments, and which\n"
+            "                     one the extension would mount, and why.\n"
+            "                     EXT4DUMP_LV=<name>|auto runs any read verb\n"
+            "                     on a logical volume instead (read-only)\n"
             "\nwrite commands (open the image read-write):\n"
             "  mkdir <path>            create a directory\n"
             "  create <path> [mode]    create an empty file\n"
@@ -1635,7 +1730,12 @@ int main(int argc, char **argv)
     }
 
     bool writable = is_write_cmd(cmd);
-    int fd = open(image, writable ? O_RDWR : O_RDONLY);
+    /* A logical volume is only ever read. Under one the image is opened
+     * read-only whatever the verb, so a write verb meets the read-only mount
+     * and the mapper's refusal, never the media. */
+    const char *lv_name = getenv("EXT4DUMP_LV");
+    bool media_writable = writable && !lv_name;
+    int fd = open(image, media_writable ? O_RDWR : O_RDONLY);
     if (fd < 0) {
         perror("open");
         return 1;
@@ -1798,10 +1898,11 @@ int main(int argc, char **argv)
     ext4b_write_fn io_write = file_write;
     ext4b_flush_fn io_flush = file_flush;
     luks_device *luks = NULL;
+    lvm_device *lvmd = NULL;
 
     const char *keyfile = getenv("EXT4DUMP_LUKS_KEYFILE");
     if (keyfile) {
-        luks = open_luks(&fc, keyfile, writable, &dev_bytes);
+        luks = open_luks(&fc, keyfile, media_writable, &dev_bytes);
         if (!luks) { rc = 1; goto out; }
         io_ctx   = luks;
         io_read  = luks_device_read;
@@ -1828,6 +1929,21 @@ int main(int argc, char **argv)
         }
         bs = (uint32_t)v;
     }
+
+    /* LVM sits above LUKS: the container holds the physical volume. */
+    if (strcmp(cmd, "lvm") == 0) {
+        rc = cmd_lvm(io_ctx, io_read, dev_bytes, bs);
+        goto out;
+    }
+    if (lv_name) {
+        lvmd = open_lv(io_ctx, io_read, dev_bytes, bs, lv_name);
+        if (!lvmd) { rc = 1; goto out; }
+        io_ctx   = lvmd;
+        io_read  = lvm_device_read;
+        io_write = lvm_device_write;
+        io_flush = lvm_device_flush;
+        dev_bytes = lvm_device_size(lvmd);
+    }
     if (dev_bytes % bs != 0) {
         fprintf(stderr, "device size %llu is not a multiple of block size %u\n",
                 (unsigned long long)dev_bytes, bs);
@@ -1835,7 +1951,7 @@ int main(int argc, char **argv)
         goto out;
     }
     dev = ext4b_device_create(io_ctx, bs, dev_bytes / bs,
-                              !writable, io_read, io_write, io_flush);
+                              !media_writable, io_read, io_write, io_flush);
     if (!dev) {
         fprintf(stderr, "failed to create device\n");
         rc = 1;
@@ -1914,7 +2030,11 @@ int main(int argc, char **argv)
 
         static const char *verdicts[] = { "NOT_EXT", "USABLE", "READ_ONLY", "UNSUPPORTED" };
         printf("verdict:       %s\n", verdicts[info.verdict]);
-        if (info.verdict == EXT4B_PROBE_NOT_EXT) goto out;
+        if (info.verdict == EXT4B_PROBE_NOT_EXT) {
+            if (info.foreign[0])
+                printf("contains:      %s\n", info.foreign);
+            goto out;
+        }
 
         printf("generation:    ext%d\n", info.generation);
         printf("label:         %s\n", info.label[0] ? info.label : "(none)");
@@ -1945,7 +2065,7 @@ int main(int argc, char **argv)
     if (getenv("EXT4DUMP_KEEP_ORPHANS"))
         ext4b_set_orphan_cleanup(dev, false);
 
-    int r = ext4b_mount(dev, !writable);
+    int r = ext4b_mount(dev, !media_writable);
     if (r != 0) {
         fprintf(stderr, "mount failed: %s\n", ext4b_strerror(r));
         rc = 1;
@@ -2311,6 +2431,7 @@ unmount:
     }
 out:
     ext4b_device_destroy(dev);
+    lvm_device_close(lvmd);
     luks_device_close(luks);
     close(fd);
     if (getenv("EXT4DUMP_REPORT_WRITES"))

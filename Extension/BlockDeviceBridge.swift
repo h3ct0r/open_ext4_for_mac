@@ -87,6 +87,32 @@ final class BlockDeviceBridge {
     /// must consult this first.
     var isEncrypted: Bool { luksDevice != nil }
 
+    /// The logical-volume layer, present only for a filesystem inside an LVM2
+    /// logical volume. It sits between `device` and whatever is below -- this
+    /// bridge's callbacks, or the decrypting layer when the physical volume is
+    /// inside a LUKS container -- and maps the volume's offsets onto the
+    /// physical volume's. Read-only: it refuses every write.
+    private(set) var lvmDevice: OpaquePointer?
+
+    /// Which logical volume `lvmDevice` reads, and what the choice passed over.
+    private(set) var logicalVolume: LogicalVolume?
+
+    struct LogicalVolume {
+        let name: String
+        let group: String
+        /// Why this one: "named root", "the only logical volume holding an
+        /// ext filesystem", ...
+        let rule: String
+        /// Every other visible volume, with what it is: "swap_1 (swap)".
+        let passedOver: [String]
+    }
+
+    /// True when the offsets the filesystem uses are not the medium's, byte
+    /// for byte: behind a cipher, or inside a logical volume whose extents
+    /// lie wherever LVM put them. Anything that would hand the kernel an
+    /// offset to read for itself must consult this first.
+    var isIndirect: Bool { luksDevice != nil || lvmDevice != nil }
+
     let blockSize: UInt32
     let blockCount: UInt64
     let isWritable: Bool
@@ -133,12 +159,18 @@ final class BlockDeviceBridge {
 
     /// Tear down in the order the layers were built: the filesystem's device
     /// first, since destroying it can still flush through the cipher, then the
-    /// decrypting layer, which zeroes its key material as it goes. Idempotent.
+    /// logical volume above the cipher, then the decrypting layer, which
+    /// zeroes its key material as it goes. Idempotent.
     func close() {
         teardownLock.withLock {
             if let device {
                 ext4b_device_destroy(device)
                 self.device = nil
+            }
+            if let lvmDevice {
+                lvm_device_close(lvmDevice)
+                self.lvmDevice = nil
+                self.logicalVolume = nil
             }
             if let luksDevice {
                 luks_device_close(luksDevice)
@@ -197,6 +229,110 @@ final class BlockDeviceBridge {
         }
         device = dev
         return true
+    }
+
+    // MARK: - LVM
+
+    enum LVMOutcome {
+        /// No LVM2 label: this is not a physical volume.
+        case notLVM
+        /// A physical volume, and nothing on it this driver will read; the
+        /// sentence says why ("the LVM logical volume data is thin-provisioned,
+        /// and Ext4Mac reads linear logical volumes only").
+        case refused(String)
+        /// `device` now reads the chosen logical volume.
+        case opened(LogicalVolume)
+    }
+
+    /// Rebuild the filesystem's device on a logical volume, when what it
+    /// addresses now -- the medium, or a LUKS container's payload -- is an
+    /// LVM2 physical volume.
+    ///
+    /// The volume is the one Core/lvm/lvm.h's rule chooses (one holding ext;
+    /// several: the one named root, else the largest), since FSKit presents
+    /// one volume per device. The new device is read-only whatever the media
+    /// allows: LVM is read, never written.
+    ///
+    /// On anything but `.opened` the stack is as it was.
+    func openThroughLVM() -> LVMOutcome {
+        guard lvmDevice == nil, device != nil else {
+            Ext4Log.error("openThroughLVM on a device that is closed or already a logical volume")
+            return .refused("the device could not be opened")
+        }
+        let bytes = blockCount * UInt64(blockSize)
+        let ctx: UnsafeMutableRawPointer
+        let read: ext4b_read_fn
+        let size: UInt64
+        if let luksDevice {
+            ctx = UnsafeMutableRawPointer(luksDevice)
+            read = luks_device_read
+            size = luks_payload_size(luksDevice, bytes)
+        } else {
+            ctx = Unmanaged.passUnretained(self).toOpaque()
+            read = bridgeRead
+            size = bytes
+        }
+
+        var why = [CChar](repeating: 0, count: Int(LVM_REASON_MAX))
+        var vg: OpaquePointer?
+        let status = lvm_read(ctx, read, size, &vg, &why, why.count)
+        guard let vg else {
+            return status == LVM_NOT_LVM ? .notLVM : .refused(String(cString: why))
+        }
+        defer { lvm_vg_free(vg) }
+
+        var choice = lvm_choice()
+        let chosen = lvm_choose(vg, ctx, read, blockSize, &choice)
+        let reason = Self.text(&choice.reason)
+        guard chosen == LVM_OK, choice.index >= 0 else {
+            return .refused(reason.isEmpty ? "nothing in this LVM volume group can be read" : reason)
+        }
+        guard let mapper = lvm_device_open(ctx, read, vg, UInt32(choice.index), &why, why.count) else {
+            return .refused(String(cString: why))
+        }
+        let lvBytes = lvm_device_size(mapper)
+        guard lvBytes >= UInt64(blockSize) else {
+            lvm_device_close(mapper)
+            return .refused("the LVM logical volume is smaller than one device block")
+        }
+
+        // The device built so far addresses the physical volume, which is
+        // not what the filesystem should see. Replace it; the layers below
+        // (the bridge, the cipher) stay as they are.
+        teardownLock.withLock {
+            if let device {
+                ext4b_device_destroy(device)
+                self.device = nil
+            }
+        }
+        lvmDevice = mapper
+        guard let dev = ext4b_device_create(UnsafeMutableRawPointer(mapper),
+                                            blockSize,
+                                            lvBytes / UInt64(blockSize),
+                                            true,
+                                            lvm_device_read,
+                                            lvm_device_write,
+                                            lvm_device_flush) else {
+            close()
+            return .refused("the device could not be opened")
+        }
+        device = dev
+        let passed = Self.text(&choice.passed_over)
+        let lv = LogicalVolume(name: Self.text(&choice.name),
+                               group: Self.text(&choice.vg_name),
+                               rule: Self.text(&choice.rule),
+                               passedOver: passed.isEmpty ? [] : passed.components(separatedBy: ", "))
+        logicalVolume = lv
+        Ext4Log.info("LVM: reading \(lv.group)/\(lv.name) (\(lv.rule))"
+                     + (lv.passedOver.isEmpty ? "" : "; passed over \(passed)"))
+        return .opened(lv)
+    }
+
+    /// A NUL-terminated C array imported as a tuple, as a String.
+    private static func text<T>(_ field: inout T) -> String {
+        withUnsafeBytes(of: &field) { raw in
+            String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+        }
     }
 
     // MARK: - LUKS

@@ -28,7 +28,7 @@ LWEXT4_DEFS := -DCONFIG_USE_DEFAULT_CFG=1 \
                -DCONFIG_DEBUG_ASSERT=1 \
                -D'EXT_FINCOM_IGNORED=(EXT4_FINCOM_RECOVER | EXT4_FINCOM_MMP | EXT4_FINCOM_BG_USE_META_CSUM)'
 
-INCLUDES := -I$(LWEXT4_DIR)/include -I$(LWEXT4_DIR)/include/misc -I$(SHIM_DIR) -I$(CRYPTO_DIR)
+INCLUDES := -I$(LWEXT4_DIR)/include -I$(LWEXT4_DIR)/include/misc -I$(SHIM_DIR) -I$(CRYPTO_DIR) -I$(LVM_DIR)
 
 # Shared/ is compiled into both the extension and the container app. It holds
 # what they have in common and cannot pass between them any other way -- an app
@@ -199,6 +199,13 @@ ARGON2_SRCS := $(ARGON2_DIR)/argon2.c $(ARGON2_DIR)/core.c $(ARGON2_DIR)/ref.c \
 ARGON2_OBJS := $(patsubst $(CRYPTO_DIR)/%.c,$(OBJ)/crypto/%.o,$(ARGON2_SRCS))
 ARGON2_CFLAGS := $(CFLAGS) $(NO_WARN) $(IMPLICIT_DECL) -I$(ARGON2_DIR)
 
+# LVM2: reads a volume group's metadata off its one physical volume and maps a
+# linear logical volume's offsets onto it, with the same callback shape as the
+# LUKS device, so an LV can sit between lwext4 and the media (or LUKS). Read
+# only: the mapper refuses writes. See docs/ENVELOPE.md, "LVM logical volumes".
+LVM_SRCS := $(wildcard $(LVM_DIR)/*.c)
+LVM_OBJS := $(patsubst $(LVM_DIR)/%.c,$(OBJ)/lvm/%.o,$(LVM_SRCS))
+
 # The shipping library (shim built plain) and the test library (shim built
 # with EXT4B_TEST_HOOKS). lwext4/crypto/argon2 objects are shared.
 CORE_LIB      := $(BUILD)/lib/$(CONFIG)/libext4core.a
@@ -283,13 +290,17 @@ $(OBJ)/crypto/%.o: $(CRYPTO_DIR)/%.c $(OBJ)/.cflags
 	@mkdir -p $(dir $@)
 	$(CC) $(TARGET_FLAG) $(SHIM_CFLAGS) -I$(ARGON2_DIR) -c $< -o $@
 
-$(CORE_LIB): $(LWEXT4_OBJS) $(SHIM_OBJS) $(CRYPTO_OBJS) $(ARGON2_OBJS)
+$(OBJ)/lvm/%.o: $(LVM_DIR)/%.c $(LVM_DIR)/lvm.h $(SHIM_DIR)/ext4_bridge.h $(OBJ)/.cflags
+	@mkdir -p $(dir $@)
+	$(CC) $(TARGET_FLAG) $(SHIM_CFLAGS) -c $< -o $@
+
+$(CORE_LIB): $(LWEXT4_OBJS) $(SHIM_OBJS) $(CRYPTO_OBJS) $(ARGON2_OBJS) $(LVM_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	ar rcs $@ $^
 	@echo "built $@"
 
-$(CORE_TEST_LIB): $(LWEXT4_OBJS) $(SHIM_TEST_OBJS) $(CRYPTO_OBJS) $(ARGON2_OBJS)
+$(CORE_TEST_LIB): $(LWEXT4_OBJS) $(SHIM_TEST_OBJS) $(CRYPTO_OBJS) $(ARGON2_OBJS) $(LVM_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	ar rcs $@ $^

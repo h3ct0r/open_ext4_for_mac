@@ -326,6 +326,42 @@ static int probe_check_descriptors(ext4b_device *dev, const uint8_t *sb,
     return verdict;
 }
 
+/*
+ * Name what a volume without an ext superblock is, when its owner is better
+ * served by the name than by silence.
+ *
+ * The verdict does not change -- NOT_EXT is NOT_EXT. But "not ext" covers
+ * random noise and a healthy disk laid out some other way, and the second has
+ * an owner waiting to hear why nothing mounted: a LUKS container holding an
+ * LVM physical volume (what Ubuntu's encrypted install lays down) was
+ * unlocked, looked into and refused with an empty reason.
+ *
+ * LVM2 keeps its label in one of the first four 512-byte sectors, whatever
+ * the device's own sector size: "LABELONE" at the sector's start and the
+ * label type "LVM2 001" at byte 24. Both are required: eight bytes that
+ * survived something else being written over the sector are not a volume.
+ *
+ * A read that fails names nothing. The device may be shorter than four
+ * sectors, and this is a courtesy, not a gate.
+ */
+static void identify_foreign(ext4b_device *dev, ext4b_probe_info *out)
+{
+    enum { LABEL_SECTOR = 512, LABEL_SECTORS = 4, LABEL_TYPE_AT = 24 };
+    uint8_t head[LABEL_SECTORS * LABEL_SECTOR];
+
+    if (dev->read_fn(dev->ctx, head, 0, sizeof(head)) != 0)
+        return;
+
+    for (size_t at = 0; at < sizeof(head); at += LABEL_SECTOR) {
+        if (memcmp(head + at, "LABELONE", 8) == 0 &&
+            memcmp(head + at + LABEL_TYPE_AT, "LVM2 001", 8) == 0) {
+            snprintf(out->foreign, sizeof(out->foreign),
+                     "an LVM physical volume");
+            return;
+        }
+    }
+}
+
 int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
 {
     if (!dev || !out)
@@ -338,8 +374,10 @@ int ext4b_probe(ext4b_device *dev, ext4b_probe_info *out)
     if (dev->read_fn(dev->ctx, sb, SB_OFFSET, SB_SIZE) != 0)
         return EIO;
 
-    if (rd16(sb, SBF_MAGIC) != EXT_MAGIC)
+    if (rd16(sb, SBF_MAGIC) != EXT_MAGIC) {
+        identify_foreign(dev, out);
         return EOK;     /* not ext — a valid answer, not an error */
+    }
 
     uint32_t log_bs = rd32(sb, SBF_LOG_BLOCK_SIZE);
     if (log_bs > 6) {   /* 1 KiB << 6 == 64 KiB, the ext4 maximum */
@@ -721,6 +759,25 @@ int ext4b_format(ext4b_device *dev, const ext4b_format_options *opts)
         return EBUSY;
     if (dev->read_only || !dev->write_fn)
         return EROFS;
+
+    /*
+     * Never over an LVM physical volume. Whatever the caller established, a
+     * format here destroys every logical volume in the group -- the whole of
+     * an Ubuntu install, say, not the one volume the person was looking at --
+     * and it is the one layout this driver reads but cannot be seen through
+     * from Disk Utility. Whoever means it can wipe the label first (wipefs,
+     * pvremove), which is a decision about LVM made with LVM's tools.
+     */
+    {
+        ext4b_probe_info here;
+        memset(&here, 0, sizeof(here));
+        identify_foreign(dev, &here);
+        if (here.foreign[0]) {
+            bridge_logf(3, "will not format: the device is %s, and formatting it "
+                           "would destroy every logical volume in its group", here.foreign);
+            return EEXIST;
+        }
+    }
 
     int fs_type;
     switch (opts->generation) {

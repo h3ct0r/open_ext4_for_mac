@@ -102,6 +102,41 @@ Anything else is refused by name rather than guessed at. A cipher mismatch
 does not fail; it produces well-formed nonsense, and on a write it destroys the
 volume, so the refusal is the safe verdict.
 
+## LVM logical volumes
+
+ext2, ext3 and ext4 inside an LVM2 logical volume mount **read-only**,
+whatever the media allows: the volume is read through a mapper that refuses
+every write, and the journal is not replayed (a dirty one says so).
+
+| | |
+|---|---|
+| read | a volume group on **one** physical volume; logical volumes made only of linear segments, in any order on the disk; metadata whose ring has wrapped |
+| where | a whole disk or disk image that is a physical volume, or a physical volume inside a LUKS1 or LUKS2 container — what Ubuntu's encrypted install lays down |
+| refused, by name | a group spanning several physical volumes; striped, RAID, mirrored, thin, thin-pool, cached and cache-pool volumes; snapshots and the volumes they were taken of; any other segment type |
+| refused as damaged | a label, area header or text whose checksum does not match; a ring location outside its area; text that does not parse; a segment past the end of the physical volume or the device; segments that leave a hole |
+| never | written, formatted over or formatted inside: `newfs_fskit` and Disk Utility's Erase refuse a physical volume, because that would destroy every logical volume in the group |
+
+**Which volume.** FSKit presents one volume per device, so one logical
+volume is chosen (`Core/lvm/lvm.h`): of the linear volumes holding ext2, ext3
+or ext4, the only one; with several, the one named `root`; otherwise the
+largest. Every other volume is named in the volume's record, with what it
+holds — `Ext4Mac last-error disk4` prints `passed: swap_1 (swap), home (ext4)`
+— and the mount notification lists them. There is no way yet to pick another
+one from macOS; on Linux, every volume is there.
+
+**Not routed: a plain "Linux LVM" partition.** macOS hands Ext4Mac only the
+partition types in the extension's `FSMediaTypes` (Linux filesystem data,
+LUKS, MBR Linux, and whole disks). A physical volume in a partition typed
+*Linux LVM* (GPT `E6D6D379-F507-44C2-A23C-238F2A3DF928`, MBR `0x8E`) — an
+unencrypted Ubuntu LVM install — is never offered to the extension. Adding
+the type changes the extension's routing, which costs every user a fresh
+approval, so it waits for a release that needs one anyway. A whole disk or a
+disk image that is a physical volume, and LVM inside LUKS, are routed today.
+
+Offline, `ext4dump <image> lvm` prints what the reader makes of a physical
+volume, and `EXT4DUMP_LV=<name>|auto` runs any read verb through a logical
+volume (with `EXT4DUMP_LUKS_KEYFILE` for one inside LUKS).
+
 ## Performance, as measured
 
 | | |

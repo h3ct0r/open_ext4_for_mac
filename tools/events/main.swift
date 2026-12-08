@@ -37,6 +37,9 @@ guard let verb = argv.first else {
       logsize <dir>                 bytes in events.log
       flood  <dir> <n> <device> [uuid]   n events, to make the log rotate
       hammer <dir> <key> [seconds]      read one volume flat out, classify every read
+
+    EVENT_PROBE_PASSED_OVER="a (swap)|b (ext4)" gives a written event the
+    logical volumes an LVM mount passed over.
     """)
     exit(2)
 }
@@ -47,8 +50,10 @@ let rest = Array(argv.dropFirst(2))
 func event(kind: String, device: String, uuid: String?, reason: String,
            bridge: [String]) -> VolumeEvent {
     guard let k = VolumeEvent.Kind(rawValue: kind) else { die("unknown kind '\(kind)'") }
+    let passed = ProcessInfo.processInfo.environment["EVENT_PROBE_PASSED_OVER"]
+        .map { $0.components(separatedBy: "|") }
     return VolumeEvent(kind: k, device: device, uuid: uuid,
-                       reason: reason, bridge: bridge, build: "probe")
+                       reason: reason, bridge: bridge, build: "probe", passedOver: passed)
 }
 
 switch verb {

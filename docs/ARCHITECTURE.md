@@ -47,6 +47,8 @@ Ext4Mac.app                          container app; macOS finds FSKit modules
             │                        parts: device and mount, probe and format, reads,
             │                        namespace and transactions, the data write path
             ├── crypto/              AES-XTS, LUKS1/2 headers, PBKDF2, Argon2
+            ├── lvm/                 LVM2 metadata, and a read-only mapper over one
+            │                        linear logical volume, above the cipher if any
             └── lwext4               in-tree fork; docs/lwext4-changes.md
 ```
 

@@ -91,6 +91,12 @@ public struct VolumeEvent: Codable, Equatable, Sendable {
     /// several that do not.
     public var build: String
     public var pid: Int32
+    /// The logical volumes the driver did not present, with what each is --
+    /// "swap_1 (swap)", "home (ext4)" -- when the device was an LVM physical
+    /// volume carrying more than the one it chose (FSKit presents one volume
+    /// per device). Absent for anything else, and from files written before
+    /// it existed, which is why adding it did not change the schema.
+    public var passedOver: [String]?
 
     public init(kind: Kind,
                 device: String,
@@ -100,6 +106,7 @@ public struct VolumeEvent: Codable, Equatable, Sendable {
                 reason: String,
                 bridge: [String] = [],
                 build: String,
+                passedOver: [String]? = nil,
                 time: Double = Date().timeIntervalSince1970,
                 pid: Int32 = ProcessInfo.processInfo.processIdentifier) {
         self.schema  = VolumeEvent.currentSchema
@@ -113,6 +120,7 @@ public struct VolumeEvent: Codable, Equatable, Sendable {
         self.bridge  = bridge
         self.build   = build
         self.pid     = pid
+        self.passedOver = passedOver
     }
 
     /// The file name a volume's latest event is kept under.

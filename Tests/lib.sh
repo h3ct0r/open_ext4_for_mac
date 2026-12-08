@@ -19,6 +19,7 @@ export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$P
 # into eight scripts.
 DOCKER_LINUX_IMAGE="${DOCKER_LINUX_IMAGE:-debian:stable-slim}"
 DOCKER_LUKS_IMAGE="${DOCKER_LUKS_IMAGE:-ext4luks:cryptsetup-attr}"
+DOCKER_LVM_IMAGE="${DOCKER_LVM_IMAGE:-ext4lvm:lvm2-cryptsetup}"
 
 PASS=0
 FAIL=0
@@ -142,6 +143,16 @@ ensure_oracle_image() {  # ensure_oracle_image <tag>  <<'DOCKERFILE'
   docker image inspect "$1" >/dev/null 2>&1 && return 0
   echo "building $1 (one-off, needs network)"
   docker build -q -t "$1" - >/dev/null
+}
+
+# The LVM oracle: lvm2 and cryptsetup, for the fixtures Tests/lvm_oracle.sh
+# builds. One Dockerfile for both of its callers, so one tag means one thing.
+ensure_lvm_oracle_image() {
+  ensure_oracle_image "$DOCKER_LVM_IMAGE" <<'DOCKERFILE'
+FROM debian:stable-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    lvm2 cryptsetup-bin e2fsprogs && rm -rf /var/lib/apt/lists/*
+DOCKERFILE
 }
 
 # The oracle's tools have to actually be present. The container form carries

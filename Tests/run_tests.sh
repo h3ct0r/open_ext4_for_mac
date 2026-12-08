@@ -57,6 +57,36 @@ dd if=/dev/urandom of="$TMP/noise.img" bs=1M count=2 2>/dev/null
 v=$("$DUMP" "$TMP/noise.img" probe | awk '/^verdict:/{print $2}')
 expect_eq "random data is not recognised as ext" "NOT_EXT" "$v"
 
+# An LVM physical volume is not ext either -- but it is somebody's healthy
+# disk, and a refusal with no reason is all its owner was told (a LUKS
+# container holding one, 2026-12-08: "declining volume inside LUKS:" and
+# nothing after the colon). The probe names what it found. LVM2 writes its
+# label into one of the first four 512-byte sectors: "LABELONE" at the
+# sector's start, the type "LVM2 001" at byte 24.
+lvm_label() { # image sector
+  printf 'LABELONE' | dd of="$1" bs=1 seek=$(($2 * 512)) conv=notrunc 2>/dev/null
+  printf 'LVM2 001' | dd of="$1" bs=1 seek=$(($2 * 512 + 24)) conv=notrunc 2>/dev/null
+}
+foreign() { "$DUMP" "$1" probe | sed -n 's/^contains: *//p'; }
+for sector in 1 3; do
+  dd if=/dev/zero of="$TMP/lvm.img" bs=1M count=2 2>/dev/null
+  lvm_label "$TMP/lvm.img" "$sector"
+  v=$("$DUMP" "$TMP/lvm.img" probe | awk '/^verdict:/{print $2}')
+  expect_eq "an LVM physical volume (label in sector $sector) is not ext" "NOT_EXT" "$v"
+  expect_eq "and the probe says what it is" "an LVM physical volume" "$(foreign "$TMP/lvm.img")"
+done
+expect_eq "random data is given no name" "" "$(foreign "$TMP/noise.img")"
+# Half a label names nothing: "LABELONE" is also what a wiped PV keeps.
+dd if=/dev/zero of="$TMP/halflabel.img" bs=1M count=2 2>/dev/null
+printf 'LABELONE' | dd of="$TMP/halflabel.img" bs=1 seek=512 conv=notrunc 2>/dev/null
+expect_eq "a label without the LVM2 type is given no name" "" "$(foreign "$TMP/halflabel.img")"
+# The superblock is asked first. A volume made over an old physical volume can
+# keep the label -- it sits below the superblock -- and is still that volume.
+cp "$FIX/ext4_4k.img" "$TMP/overlvm.img"
+lvm_label "$TMP/overlvm.img" 1
+v=$("$DUMP" "$TMP/overlvm.img" probe | awk '/^verdict:/{print $2}')
+expect_eq "an ext4 volume with a stale LVM label is still ext4" "USABLE" "$v"
+
 # A truncated/corrupt superblock must be rejected, not crash.
 cp "$FIX/ext4_4k.img" "$TMP/corrupt.img"
 # Claim an absurd block count (offset 0x404 == 1024 + 0x04).

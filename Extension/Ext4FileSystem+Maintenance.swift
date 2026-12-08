@@ -62,7 +62,7 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
                 await self.closeVolume()
                 progress.completedUnitCount = 1
 
-                try await self.format(resource, request: request)
+                try await self.format(resource, request: request, task: task)
                 progress.completedUnitCount = 2
 
                 task.logMessage("created ext\(request.generation) volume "
@@ -79,12 +79,28 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
     }
 
     private func format(_ resource: FSBlockDeviceResource,
-                        request: FormatRequest) async throws {
+                        request: FormatRequest,
+                        task: FSTask) async throws {
         guard let bridge = BlockDeviceBridge(resource: resource, forceReadOnly: false),
               let dev = bridge.device else {
             throw Ext4Error.ioError
         }
         defer { bridge.close() }
+
+        // Never over an LVM physical volume: that destroys every logical
+        // volume in the group, not the one somebody was looking at.
+        // ext4b_format refuses too (EEXIST); this is the sentence newfs
+        // prints, since "File exists" explains nothing. Nor inside one: a
+        // logical volume is only ever opened read-only, so nothing here
+        // can reach one.
+        var here = ext4b_probe_info()
+        if ext4b_probe(dev, &here) == 0, let what = Self.foreign(here) {
+            task.logMessage("refusing to format \(resource.bsdName): it is \(what), and "
+                            + "formatting it would destroy every logical volume in its group. "
+                            + "Remove it from LVM on Linux first (vgremove, then pvremove), "
+                            + "or erase the disk as another format in Disk Utility")
+            throw Ext4Error.posix(EEXIST)
+        }
 
         let handle = UInt(bitPattern: dev)
         let opts = request.bridgeOptions()
@@ -200,6 +216,26 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
         var info = ext4b_probe_info()
         try Ext4Error.check(ext4b_probe(dev, &info), "probe")
 
+        // An LVM physical volume: check the logical volume a mount would
+        // present -- through the same read-only layer, so nothing below,
+        // the journal included, is written.
+        if info.verdict == EXT4B_PROBE_NOT_EXT, Self.foreign(info) != nil {
+            switch bridge.openThroughLVM() {
+            case .notLVM:
+                break
+            case .refused(let why):
+                task.logMessage("cannot check this volume: \(why)")
+                throw Ext4Error.notSupported
+            case .opened(let lv):
+                guard let inside = bridge.device else { throw Ext4Error.ioError }
+                dev = inside
+                task.logMessage("volume is the LVM logical volume \(lv.name) in \(lv.group) "
+                                + "(\(lv.rule)), read-only")
+                info = ext4b_probe_info()
+                try Ext4Error.check(ext4b_probe(dev, &info), "probe")
+            }
+        }
+
         switch info.verdict {
         case EXT4B_PROBE_NOT_EXT:
             task.logMessage("not an ext2/3/4 volume")
@@ -221,7 +257,15 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
             return
         }
 
-        guard !readOnly else {
+        guard !readOnly, bridge.logicalVolume == nil else {
+            if bridge.logicalVolume != nil {
+                // Not a failure either: a logical volume is never written,
+                // so its journal is never replayed here, and its mount is
+                // read-only with the files as of the last commit.
+                task.logMessage("journal needs replaying, which Ext4Mac does not do "
+                                + "in an LVM logical volume; replay it on Linux")
+                return
+            }
             // Not a failure. The volume is mountable; the replay simply
             // happens when something opens it for writing, which `loadResource`
             // does before it lets anyone near the filesystem. Reporting EROFS

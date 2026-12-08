@@ -37,9 +37,10 @@ FUZZ_CC    ?= /opt/homebrew/opt/llvm/bin/clang
 FUZZ_RSS_MB       ?= 4096
 FUZZ_MERGE_RSS_MB ?= 8192
 
-# Every source under tools/fuzz/ except the ones carrying their own main().
+# Every source under tools/fuzz/ except the ones carrying their own main(),
+# and lvm_fuzz.c, which is a target of its own (below).
 # A wildcard so that the later phases add a file rather than edit this line.
-FUZZ_SRCS  := $(filter-out tools/fuzz/ext4_stampcheck.c tools/fuzz/replay_main.c,$(wildcard tools/fuzz/*.c))
+FUZZ_SRCS  := $(filter-out tools/fuzz/ext4_stampcheck.c tools/fuzz/replay_main.c tools/fuzz/lvm_fuzz.c,$(wildcard tools/fuzz/*.c))
 FUZZ_BIN   := $(BUILD)/bin/ext4_fuzz
 
 # Defined here, after FUZZ_SRCS, because make expands a rule's prerequisites
@@ -54,6 +55,47 @@ $(BUILD)/bin/ext4_replay: tools/fuzz/replay_main.c $(FUZZ_SRCS) $(CORE_TEST_LIB)
 	$(CC) $(TARGET_FLAG) $(CFLAGS) -DEXT4B_TEST_HOOKS=1 \
 	    -DEXT4_FUZZ_WEIGHTS_PATH='"$(CURDIR)/tools/fuzz/mutweights.json"' \
 	    tools/fuzz/replay_main.c $(FUZZ_SRCS) $(CORE_TEST_LIB) $(CORE_LDLIBS) -o $@
+
+# The LVM metadata reader's target, and its replay: the same pairing as above,
+# for Core/lvm. The replay is in `make tools`, so Tests/run_lvm_tests.sh puts
+# every committed LVM fixture through the harness's whole walk on each run.
+LVM_FUZZ_BIN := $(BUILD)/bin/lvm_fuzz
+
+$(BUILD)/bin/lvm_replay: tools/fuzz/replay_main.c tools/fuzz/lvm_fuzz.c $(CORE_TEST_LIB) $(BUILD)/.tools-config
+	@mkdir -p $(dir $@)
+	$(CC) $(TARGET_FLAG) $(CFLAGS) tools/fuzz/replay_main.c tools/fuzz/lvm_fuzz.c \
+	    $(CORE_TEST_LIB) $(CORE_LDLIBS) -o $@
+
+$(LVM_FUZZ_BIN): tools/fuzz/lvm_fuzz.c $(CORE_TEST_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(TARGET_FLAG) $(CFLAGS) -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+	    tools/fuzz/lvm_fuzz.c $(CORE_TEST_LIB) $(CORE_LDLIBS) -o $@ 2>$@.ld.log \
+	|| { echo "fuzz: default linker refused the objects; retrying with -ld_classic"; \
+	     sed -n '1,3p' $@.ld.log; \
+	     $(CC) $(TARGET_FLAG) $(CFLAGS) -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+	        -Wl,-ld_classic tools/fuzz/lvm_fuzz.c $(CORE_TEST_LIB) $(CORE_LDLIBS) -o $@; }
+	@rm -f $@.ld.log
+	@echo "built $@"
+
+# Seeds: each committed LVM fixture's first 1 MiB + 64 KiB (label, header and
+# the whole metadata area), and its text behind a 16-byte geometry for the
+# harness's third way in. Generated, like the ext4 seeds.
+$(FUZZ_DIR)/seeds-lvm/.stamp: Tests/fuzz/make_lvm_seeds.sh $(wildcard Tests/fixtures/lvm/*.img.gz)
+	@bash Tests/fuzz/make_lvm_seeds.sh $(FUZZ_DIR)/seeds-lvm
+	@touch $@
+
+fuzz-lvm-build:
+	@FUZZ_CC="$(FUZZ_CC)" bash scripts/fuzz_build.sh $(LVM_FUZZ_BIN)
+
+fuzz-lvm: fuzz-lvm-build $(FUZZ_DIR)/seeds-lvm/.stamp  ## libFuzzer on the LVM metadata reader (FUZZ_TIME=secs)
+	@mkdir -p $(FUZZ_DIR)/corpus/lvm $(FUZZ_DIR)/crashes $(FUZZ_DIR)/logs
+	@cd $(FUZZ_DIR)/logs && $(CURDIR)/$(LVM_FUZZ_BIN) \
+	  $(CURDIR)/$(FUZZ_DIR)/corpus/lvm $(CURDIR)/$(FUZZ_DIR)/seeds-lvm \
+	  -dict=$(CURDIR)/tools/fuzz/lvm.dict -max_len=1179648 \
+	  -rss_limit_mb=$(FUZZ_RSS_MB) -malloc_limit_mb=512 -use_value_profile=1 \
+	  -artifact_prefix=$(CURDIR)/$(FUZZ_DIR)/crashes/lvm- \
+	  -max_total_time=$(FUZZ_TIME) -fork=$(FUZZ_JOBS) \
+	  -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1 -timeout=$(FUZZ_TIMEOUT)
 
 # Common flags for a libFuzzer run. -max_len covers the largest seed (8 MiB);
 # -rss_limit_mb is generous because ASan's shadow accounts against it.

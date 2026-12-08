@@ -122,7 +122,8 @@ extension Ext4Volume: FSVolume.Operations {
         // why" is true enough to tell somebody.
         if let report = readOnlyReport {
             Ext4FileSystem.report(.degradedReadOnly, device: bridge.resource.bsdName,
-                                  info: probe, reason: report.reason, lines: report.lines)
+                                  info: probe, reason: report.reason, lines: report.lines,
+                                  passedOver: report.passedOver)
         }
         return item(for: UInt32(EXT4B_ROOT_INO))
     }

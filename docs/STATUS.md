@@ -33,6 +33,14 @@ as ext4 from Disk Utility.
 - **LUKS1 and LUKS2** (`aes-xts-plain64`; PBKDF2, Argon2id, Argon2i; both
   header copies; every key slot) unlock from the menu-bar agent or
   `Ext4Mac unlock`; the passphrase never enters the sandboxed extension.
+- **LVM2, read-only:** ext in a linear logical volume of a volume group on
+  one physical volume — a whole disk, a disk image, or inside LUKS, which is
+  Ubuntu's encrypted install. One volume is presented (the only one holding
+  ext; else `root`; else the largest) and the others are named in its
+  record. Everything else LVM can do is refused by name. Offline only so far:
+  the committed fixtures are byte-compared with what Linux reads, but no
+  physical LVM disk has been mounted through FSKit yet.
+  [What is read and what is not.](ENVELOPE.md#lvm-logical-volumes)
 - **Formatting** with `newfs_fskit -t ext4|ext3|ext2`, and from Disk Utility's
   Erase menu after `sudo make install-diskutil` — disk images and physical
   disks alike, with nothing to authorise and no device node to chown. That last
@@ -83,6 +91,12 @@ measured limit, is in [ENVELOPE.md](ENVELOPE.md).
 - **LUKS**: detached headers and ciphers other than `aes-xts-plain64` are
   refused by name; reading a header from media the user does not own
   (`root:operator` device nodes) is untested against a physical stick.
+- **LVM is read-only, and one volume per disk.** No write path, no journal
+  replay inside a logical volume, no way to choose a volume other than the
+  rule's. Multi-disk volume groups and every segment type but linear are
+  refused. A physical volume in a partition typed *Linux LVM* is not routed
+  to the extension at all: that needs a new `FSMediaTypes` entry, which costs
+  every user a re-approval.
 - **Refused ext4 features:** `bigalloc`, `inline_data`, `meta_bg`, `casefold`,
   `large_dir`, `ea_inode`, fscrypt, compression and external journals, each
   with a message that names it. `quota`, `project` and `verity` mount

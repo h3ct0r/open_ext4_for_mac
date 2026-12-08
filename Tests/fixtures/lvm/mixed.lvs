@@ -1,0 +1,6 @@
+data thin
+[lvol0_pmspare] linear
+pool thin-pool
+[pool_tdata] linear
+[pool_tmeta] linear
+root linear

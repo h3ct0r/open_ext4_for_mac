@@ -34,7 +34,9 @@ final class Ext4Volume: FSVolume {
     /// read-only once *before* it mounts it -- the check pass -- and that
     /// load never activates. Reporting at load time made every normal mount
     /// of a dirty stick leave a "degraded" record behind it.
-    var readOnlyReport: (reason: String, lines: [String])?
+    /// `passedOver` is the other logical volumes, when this one was chosen
+    /// from an LVM volume group.
+    var readOnlyReport: (reason: String, lines: [String], passedOver: [String]?)?
 
     /// Whether this driver offers the kernel a direct path to the medium.
     ///
@@ -371,10 +373,12 @@ final class Ext4Volume: FSVolume {
             // to the conformance: that path hands the kernel physical extents
             // to read for itself, below the cipher, so it would hand back
             // ciphertext -- and that presents as filesystem corruption rather
-            // than as a decryption bug. Written as a condition rather than a
-            // comment so that finishing the blockmap work cannot quietly
-            // undo it.
-            target.inhibitKernelOffloadedIO = bridge.isEncrypted
+            // than as a decryption bug. Inside an LVM logical volume the
+            // extents are not even the medium's offsets: the kernel would
+            // read whatever lies at the volume's offset on the physical one.
+            // Written as a condition rather than a comment so that finishing
+            // the blockmap work cannot quietly undo it.
+            target.inhibitKernelOffloadedIO = bridge.isIndirect
                                            || !Self.vendsKernelOffloadedIO
         }
     }

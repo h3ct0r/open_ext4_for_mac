@@ -56,10 +56,12 @@ WANT="$(make --no-print-directory CONFIG=fuzz FUZZ_CC="$FUZZ_CC" print-fuzz-flag
 if [ -n "$WANT" ]; then
   if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$WANT" ]; then
     [ -f "$STAMP" ] && echo "fuzz: build flags changed; rebuilding the fuzz objects"
-    rm -rf build/obj/fuzz build/lib/fuzz build/bin/ext4_fuzz
+    rm -rf build/obj/fuzz build/lib/fuzz build/bin/ext4_fuzz build/bin/lvm_fuzz
     mkdir -p build
     printf '%s' "$WANT" > "$STAMP"
   fi
 fi
 
-exec make --no-print-directory CONFIG=fuzz FUZZ_CC="$FUZZ_CC" build/bin/ext4_fuzz
+# The target is ext4_fuzz unless one is named (make fuzz-lvm names lvm_fuzz).
+[ $# -gt 0 ] || set -- build/bin/ext4_fuzz
+exec make --no-print-directory CONFIG=fuzz FUZZ_CC="$FUZZ_CC" "$@"

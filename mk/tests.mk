@@ -23,7 +23,7 @@ $(BUILD)/.tools-config: FORCE
 	@mkdir -p $(BUILD)
 	@printf '%s' "$(CONFIG)" | cmp -s - $@ 2>/dev/null || printf '%s' "$(CONFIG)" > $@
 
-tools: check-lwext4 $(BUILD)/bin/ext4dump $(BUILD)/bin/cryptotest $(BUILD)/bin/datafile $(BUILD)/bin/ext4_stampcheck $(BUILD)/bin/ext4_replay $(BUILD)/bin/mount_sequence $(EVENT_PROBE)  ## ext4dump, cryptotest, datafile and friends
+tools: check-lwext4 $(BUILD)/bin/ext4dump $(BUILD)/bin/cryptotest $(BUILD)/bin/datafile $(BUILD)/bin/ext4_stampcheck $(BUILD)/bin/ext4_replay $(BUILD)/bin/lvm_replay $(BUILD)/bin/mount_sequence $(EVENT_PROBE)  ## ext4dump, cryptotest, datafile and friends
 
 # The fuzzing stamper's oracle. Built with the ordinary compiler and linked
 # against nothing of ours -- it is a SECOND implementation of ext4's
@@ -152,6 +152,9 @@ test-bounds: tools
 #
 # FUZZ_COUNT=300 mutants, FUZZ_SEED=1; the soak passes its round number so a
 # long soak is a long campaign rather than the same mutants over and over.
+test-lvm: tools  ## ext in LVM2 logical volumes: committed fixtures, refusals, LVM in LUKS
+	@bash Tests/run_lvm_tests.sh
+
 test-fuzz: tools
 	@bash Tests/run_fuzz_tests.sh
 

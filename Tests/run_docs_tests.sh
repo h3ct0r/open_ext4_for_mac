@@ -142,7 +142,7 @@ ledger = open(os.path.join(root, 'docs/lwext4-changes.md')).read()
 known = set(re.findall(r'^\| `(\d{4})-', ledger, re.M))
 cite = re.compile(r'(?:\bpatch(?:es)?|\blwext4(?: change)?|Lwext4-Change:|patches/lwext4/)\s+?(\d{4})(?:\s*[-/\u2013]\s*(\d{4}))?\b'
                   r'|patches/lwext4/(\d{4})')
-where = ['Core/shim', 'Core/crypto', 'Core/lwext4/src', 'Core/lwext4/include', 'tools',
+where = ['Core/shim', 'Core/crypto', 'Core/lvm', 'Core/lwext4/src', 'Core/lwext4/include', 'tools',
          'Tests', 'scripts', 'docs', 'App', 'Extension', 'Shared', 'Makefile', 'mk',
          'README.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md']
 unknown = 0
