@@ -159,18 +159,20 @@ jobs:
 
       # cryptsetup for the LUKS fixtures, attr for the xattr and chattr checks
       # in the differential suite, libssl-dev because Core/crypto reaches
-      # OpenSSL on Linux where it reaches CommonCrypto on macOS. e2fsprogs and
-      # python3 are already on the image; ask for them anyway, so that the day
-      # they are not is a clear apt failure and not a suite skipping.
+      # OpenSSL on Linux where it reaches CommonCrypto on macOS, lvm2 for the
+      # LVM suite's volumes inside LUKS, built live. e2fsprogs and python3 are
+      # already on the image; ask for them anyway, so that the day they are
+      # not is a clear apt failure and not a suite skipping.
       - name: install the oracle's tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            e2fsprogs cryptsetup-bin attr libssl-dev python3
+            e2fsprogs cryptsetup-bin attr libssl-dev python3 lvm2
           echo "--- versions ---"
           gcc --version | head -1
           mke2fs -V 2>&1 | head -1
           cryptsetup --version
+          sudo lvm version | head -1
 
       # Loop devices and device-mapper are what "the kernel is the oracle"
       # actually means here. If a future runner image stops providing them,

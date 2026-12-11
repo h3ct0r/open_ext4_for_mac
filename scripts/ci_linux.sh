@@ -72,6 +72,10 @@ stage write          bash Tests/run_write_tests.sh
 # ------------------------------------------------------------- the oracle --
 stage diff           bash Tests/run_diff_tests.sh
 stage luks           bash Tests/run_luks_tests.sh
+# The macOS set runs the committed LVM fixtures already; here the fixtures are
+# read by a gcc build, and LVM inside LUKS1 and LUKS2 is built by the
+# runner's own lvm2 and compared file by file with its read-only mount.
+stage lvm            bash Tests/run_lvm_tests.sh
 stage replay-speed   bash Tests/run_replay_speed_tests.sh
 stage crash          bash Tests/run_crash_tests.sh
 stage reorder        bash Tests/run_reorder_tests.sh

@@ -159,8 +159,19 @@ compare_lv "EXT4DUMP_LV=auto picks by the rule" "$WORK/named.img" auto "$FIX/nam
 expect_eq "an LV that is not there is refused by name" \
   "no logical volume named nosuch in the LVM volume group single-vg" \
   "$(lv_refusal "$WORK/single.img" nosuch)"
+# Something that is not LVM: root's ext filesystem, cut out of the single
+# fixture where the reader says it lies. Not a generated fixture such as
+# Tests/fixtures/ext4_64m.img, which exists only once another suite has made
+# it, so this cell failed on a fresh checkout.
+off=$(lvm_field "$WORK/single.img" "data offset")
+ext=$(( $(lvm_field "$WORK/single.img" "extent size") * 512 ))
+read -r count pe <<<"$("$DUMP" "$WORK/single.img" lvm 2>/dev/null \
+  | awk '$1 == "segment" && $2 == "root" { print $4, $5 }')"
+tail -c +$(( off + pe * ext + 1 )) "$WORK/single.img" | head -c $(( count * ext )) > "$WORK/notlvm.img"
+expect_eq "root cut out of its physical volume is ext" "SINGLE" \
+  "$("$DUMP" "$WORK/notlvm.img" probe 2>/dev/null | sed -n 's/^label: *//p')"
 expect_eq "LVM on something that is not LVM is refused" "this is not an LVM physical volume" \
-  "$(lv_refusal "$ROOT/Tests/fixtures/ext4_64m.img" auto)"
+  "$(lv_refusal "$WORK/notlvm.img" auto)"
 
 note ""
 note "out of scope, refused by name (red before the reader existed)"
@@ -311,8 +322,11 @@ note ""
 
 if ! have_linux; then
   note "  skipped: $(no_linux_reason) (the cells above do not need one)"
-elif ! oracle_needs lvm cryptsetup mkfs.ext4 mkswap losetup >/dev/null; then
-  note "  skipped: the Linux oracle has no lvm2 or cryptsetup"
+elif ! why=$(oracle_needs lvm cryptsetup mkfs.ext4 mkswap losetup); then
+  # oracle_needs fails only in local form, where this machine was named as
+  # the oracle: a missing tool is a runner that was not provisioned, and a
+  # quiet skip here would read as green on CI's Linux job.
+  bad "the Linux oracle has lvm2 and cryptsetup" "$why"
 else
   ORACLE_IMAGE="$DOCKER_LVM_IMAGE"
   ensure_lvm_oracle_image
