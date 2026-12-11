@@ -141,6 +141,32 @@ expect_eq "a refused LV does not stop a linear one beside it" \
 expect_eq "and is passed over by what it is" "pool (thin pool), data (thin-provisioned)" \
   "$(lvm_field "$WORK/mixed.img" "passed over")"
 
+# An ext filesystem this driver cannot read is not a candidate while one it
+# can read is there: named root, it won by its name, and the device was
+# declined although home would have mounted. The block size shift, made
+# impossible, is the probe's first refusal, ahead of any checksum.
+unreadable_root() {  # unreadable_root <fixture>: copy it to cell.img, root's ext made unsupported
+  local off ext pe
+  cp "$WORK/$1.img" "$WORK/cell.img"
+  off=$(lvm_field "$WORK/cell.img" "data offset")
+  ext=$(( $(lvm_field "$WORK/cell.img" "extent size") * 512 ))
+  pe=$("$DUMP" "$WORK/cell.img" lvm 2>/dev/null | awk '$1 == "segment" && $2 == "root" && $3 == 0 { print $5 }')
+  printf '\007\000\000\000' | dd of="$WORK/cell.img" bs=1 seek=$(( off + pe * ext + 1024 + 24 )) \
+    conv=notrunc 2>/dev/null
+}
+unreadable_root named
+expect_eq "an ext filesystem that cannot be read does not win by its name" \
+  "home (the only logical volume holding an ext filesystem Ext4Mac can read)" \
+  "$(lvm_field "$WORK/cell.img" chosen)"
+expect_eq "and is passed over as what it is" "root (ext, unsupported), swap_1 (swap)" \
+  "$(lvm_field "$WORK/cell.img" "passed over")"
+# Alone, it is still chosen: the refusal that names its ext problem is the
+# one its owner should hear, not "no logical volume holds ext".
+unreadable_root single
+expect_eq "but alone it is still chosen, so its own refusal can be told" \
+  "root (the only logical volume holding an ext filesystem)" \
+  "$(lvm_field "$WORK/cell.img" chosen)"
+
 note ""
 note "reading through the mapper, against what Linux read"
 note ""
@@ -296,6 +322,16 @@ cell; text_edit 's/^start_extent = 0$/start_extent = 3/'
 expect_has "segments that leave a hole in the LV" \
   "the LVM logical volume root has segments that do not add up" \
   "$(lvm_field "$WORK/cell.img" refused)"
+# A segment that does not parse, after two that did. The volume is refused,
+# and keeps nothing of what was read before the bad one: lvm.h promises no
+# segments for a volume that is not linear throughout.
+cp "$WORK/segments.img" "$WORK/cell.img"
+text_edit '/^segment3 \{/,/^\}/{/^type = /d;}'
+expect_has "a segment with no type, after good ones" \
+  "the LVM logical volume root has segments that do not add up" \
+  "$(lvm_field "$WORK/cell.img" refused)"
+expect_eq "and none of its segments are listed" "" "$(lvm_segments "$WORK/cell.img")"
+head -c $((1024 * 1024 + 65536)) "$WORK/cell.img" > "$WORK/replay-badsegment.bin"
 head -c $((6 * 1024 * 1024)) "$WORK/single.img" > "$WORK/cell.img"
 expect_has "a device cut short under its LV" \
   "the LVM logical volume root extends past the end of the device" \

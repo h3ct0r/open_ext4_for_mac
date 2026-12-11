@@ -86,6 +86,14 @@ cp "$FIX/ext4_4k.img" "$TMP/overlvm.img"
 lvm_label "$TMP/overlvm.img" 1
 v=$("$DUMP" "$TMP/overlvm.img" probe | awk '/^verdict:/{print $2}')
 expect_eq "an ext4 volume with a stale LVM label is still ext4" "USABLE" "$v"
+# And it formats like any ext volume. The format's guard against writing over
+# a physical volume looked for the label without asking the superblock first,
+# so this volume mounted read-write and refused a format with "File exists".
+if out=$("$DUMP" "$TMP/overlvm.img" format 2>&1); then
+  ok "and it can be formatted, as the volume it is"
+else
+  bad "and it can be formatted, as the volume it is" "$(echo "$out" | tail -1)"
+fi
 
 # A truncated/corrupt superblock must be rejected, not crash.
 cp "$FIX/ext4_4k.img" "$TMP/corrupt.img"

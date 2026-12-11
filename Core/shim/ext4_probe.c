@@ -767,11 +767,19 @@ int ext4b_format(ext4b_device *dev, const ext4b_format_options *opts)
      * and it is the one layout this driver reads but cannot be seen through
      * from Disk Utility. Whoever means it can wipe the label first (wipefs,
      * pvremove), which is a decision about LVM made with LVM's tools.
+     *
+     * Asked in the probe's order: the superblock first, the label only when
+     * there is none. A volume made over an old physical volume keeps the
+     * label below its superblock and is that volume -- it mounts read-write
+     * -- and refusing to format it said "File exists" about an ext4 disk.
      */
     {
+        uint8_t sb[SB_SIZE];
         ext4b_probe_info here;
         memset(&here, 0, sizeof(here));
-        identify_foreign(dev, &here);
+        if (dev->read_fn(dev->ctx, sb, SB_OFFSET, SB_SIZE) != 0 ||
+            rd16(sb, SBF_MAGIC) != EXT_MAGIC)
+            identify_foreign(dev, &here);
         if (here.foreign[0]) {
             bridge_logf(3, "will not format: the device is %s, and formatting it "
                            "would destroy every logical volume in its group", here.foreign);

@@ -117,8 +117,9 @@ bool        lvm_lv_segment(const lvm_vg *vg, uint32_t lv, uint32_t seg,
 ///
 /// The rule, in order:
 ///   1. Only linear logical volumes are candidates, and only those holding
-///      an ext2, ext3 or ext4 filesystem (ext4b_probe says anything but
-///      NOT_EXT).
+///      an ext2, ext3 or ext4 filesystem ext4b_probe would mount (USABLE or
+///      READ_ONLY). Ones it rates UNSUPPORTED are candidates only when there
+///      is no other, so that one is still chosen and its refusal told.
 ///   2. One candidate: that one.
 ///   3. Several: the one named "root" -- what Debian, Ubuntu, Fedora and RHEL
 ///      installers call the volume the system lives on.

@@ -81,6 +81,18 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
     private func format(_ resource: FSBlockDeviceResource,
                         request: FormatRequest,
                         task: FSTask) async throws {
+        // Never over a LUKS container holding an LVM physical volume, when its key
+        // is stored here. Ubuntu's encrypted install mounts as its root
+        // logical volume and is erased in Disk Utility under that name; the
+        // format writes over the container, and swap and every other volume
+        // go with it. Asked before the device is opened for writing. A
+        // locked container is formatted like any other: what is inside it
+        // cannot be seen, and erasing it is what was asked.
+        if let what = Self.physicalVolumeInside(resource) {
+            refuseFormat(resource, "a LUKS container holding \(what)", task: task)
+            throw Ext4Error.posix(EEXIST)
+        }
+
         guard let bridge = BlockDeviceBridge(resource: resource, forceReadOnly: false),
               let dev = bridge.device else {
             throw Ext4Error.ioError
@@ -95,10 +107,7 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
         // can reach one.
         var here = ext4b_probe_info()
         if ext4b_probe(dev, &here) == 0, let what = Self.foreign(here) {
-            task.logMessage("refusing to format \(resource.bsdName): it is \(what), and "
-                            + "formatting it would destroy every logical volume in its group. "
-                            + "Remove it from LVM on Linux first (vgremove, then pvremove), "
-                            + "or erase the disk as another format in Disk Utility")
+            refuseFormat(resource, what, task: task)
             throw Ext4Error.posix(EEXIST)
         }
 
@@ -121,6 +130,39 @@ extension Ext4FileSystem: FSManageableResourceMaintenanceOperations {
                                     "format")
             }
         }
+    }
+
+    private func refuseFormat(_ resource: FSBlockDeviceResource, _ what: String, task: FSTask) {
+        task.logMessage("refusing to format \(resource.bsdName): it is \(what), and "
+                        + "formatting it would destroy every logical volume in its group. "
+                        + "Remove it from LVM on Linux first (vgremove, then pvremove), "
+                        + "or erase the disk as another format in Disk Utility")
+    }
+
+    /// What a LUKS container on this device holds, when that is something
+    /// with a name (an LVM physical volume) and a key for it is stored here.
+    /// Nil for anything else, a locked container included. Unlike a mount,
+    /// a container with no key gets no header exported: the format is about
+    /// to destroy it.
+    private static func physicalVolumeInside(_ resource: FSBlockDeviceResource) -> String? {
+        guard let look = BlockDeviceBridge(resource: resource, forceReadOnly: true) else {
+            return nil
+        }
+        defer { look.close() }
+        guard let (status, luks) = look.probeLUKS(), status == LUKS_OK,
+              case .found(var key) = Ext4LUKSKeys.masterKey(for: luks, unlock: {
+                  look.unlockLUKS(info: luks, passphrase: $0)
+              }) else {
+            return nil
+        }
+        defer { key.resetBytes(in: 0..<key.count) }
+        look.close()
+        guard look.openThroughLUKS(info: luks, masterKey: key), let dev = look.device else {
+            return nil
+        }
+        var inner = ext4b_probe_info()
+        guard ext4b_probe(dev, &inner) == 0 else { return nil }
+        return foreign(inner)
     }
 
     // MARK: - Check

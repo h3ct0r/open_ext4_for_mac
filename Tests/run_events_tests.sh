@@ -319,6 +319,40 @@ else
     ok "an event with nothing passed over carries no passedOver field"
   fi
 
+  # A disk that could not be read is not told it is healthy. Every sentence
+  # with "LVM" in it that was not a damaged one got "It is not damaged",
+  # read errors included; lvm_read's own read error had no "LVM" in it, and
+  # got "an ext4 feature".
+  for r in "the LVM metadata area could not be read" \
+           "the device could not be read while looking for an LVM label" \
+           "out of memory reading the LVM metadata"; do
+    "$PROBE" write "$D2" refused disk15s1 "" "$r" >/dev/null
+    out=$("$APP" last-error disk15s1 "$D2" 2>&1)
+    case "$out" in
+      *"not damaged"*|*"ext4 feature"*) bad "a read that failed is not called healthy ($r)" "$out" ;;
+      *"could not read"*) ok "a read that failed is not called healthy ($r)" ;;
+      *) bad "a read that failed is not called healthy ($r)" "$out" ;;
+    esac
+  done
+  # Names are not words. Core/lvm's sentences carry the group's and the
+  # volume's names, and the advice matched single words anywhere in them.
+  "$PROBE" write "$D2" refused disk15s2 "" \
+      "the LVM volume group damaged-vg spans 2 physical volumes, and Ext4Mac reads a volume group only when it lies on one" >/dev/null
+  out=$("$APP" last-error disk15s2 "$D2" 2>&1)
+  case "$out" in
+    *"vgck"*) bad "a group named damaged-vg is not sent to LVM's checker" "$out" ;;
+    *"linear LVM logical volumes"*"not damaged"*) ok "a group named damaged-vg is not sent to LVM's checker" ;;
+    *) bad "a group named damaged-vg is not sent to LVM's checker" "$out" ;;
+  esac
+  "$PROBE" write "$D2" degradedReadOnly disk15s3 "" \
+      "Ext4Mac reads LVM logical volumes but does not write them, so journal in the volume group vg was mounted read-only" >/dev/null
+  out=$("$APP" last-error disk15s3 "$D2" 2>&1)
+  case "$out" in
+    *"not replayed"*|*"predate"*) bad "a volume named journal is not told its journal was not replayed" "$out" ;;
+    *"Your files can"*) ok "a volume named journal is not told its journal was not replayed" ;;
+    *) bad "a volume named journal is not told its journal was not replayed" "$out" ;;
+  esac
+
   # People paste all three spellings.
   "$PROBE" write "$D" refused disk11s2 "" "unsupported feature" >/dev/null
   if "$APP" last-error /dev/disk11s2 "$D" 2>&1 | grep -q "unsupported feature"; then

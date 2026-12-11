@@ -524,6 +524,18 @@ static void word_copy(char *dst, size_t len, const cnode *n)
     snprintf(dst, len, "%s", tmp);
 }
 
+/* A volume whose segments do not add up keeps none of them: lvm.h promises
+ * segments only for a volume that is linear throughout, and a refusal found
+ * halfway down the list would otherwise leave the ones read before it,
+ * unsorted and unchecked, for anything that lists them. */
+static void bad_segments(lvm_lv *lv)
+{
+    lv->kind = K_BAD_SEGMENTS;
+    free(lv->segs);
+    lv->segs = NULL;
+    lv->nseg = 0;
+}
+
 /* One logical volume: its segments, and what kind of thing it is. */
 static void read_lv(const parser *ps, int32_t lvn, lvm_vg *vg, const char *pv_key,
                     uint64_t device_bytes, lvm_lv *lv)
@@ -565,7 +577,7 @@ static void read_lv(const parser *ps, int32_t lvn, lvm_vg *vg, const char *pv_ke
         if (!get_u64(ps, seg, "start_extent", &start) ||
             !get_u64(ps, seg, "extent_count", &count) ||
             type < 0 || ps->nodes[type].type != N_STRING) {
-            lv->kind = K_BAD_SEGMENTS;
+            bad_segments(lv);
             return;
         }
         total = (UINT64_MAX - total < count) ? UINT64_MAX : total + count;
@@ -575,7 +587,7 @@ static void read_lv(const parser *ps, int32_t lvn, lvm_vg *vg, const char *pv_ke
         if (str_is(t, "striped")) {
             uint64_t stripes;
             if (!get_u64(ps, seg, "stripe_count", &stripes) || stripes == 0) {
-                lv->kind = K_BAD_SEGMENTS;
+                bad_segments(lv);
                 return;
             }
             if (stripes > 1) {
@@ -589,7 +601,7 @@ static void read_lv(const parser *ps, int32_t lvn, lvm_vg *vg, const char *pv_ke
                 if (a < 0 || b < 0 || ps->nodes[b].next >= 0 ||
                     ps->nodes[a].type != N_STRING || ps->nodes[b].type != N_INT ||
                     ps->nodes[b].neg || ps->nodes[b].overflow) {
-                    lv->kind = K_BAD_SEGMENTS;
+                    bad_segments(lv);
                     return;
                 }
                 if (!pv_key || !str_is(&ps->nodes[a], pv_key)) {
@@ -1064,7 +1076,7 @@ lvm_status lvm_read(void *ctx, ext4b_read_fn read_fn, uint64_t device_bytes,
     size_t headlen = device_bytes >= sizeof head ? sizeof head
                                                  : (size_t)(device_bytes / SECTOR) * SECTOR;
     if (read_fn(ctx, head, 0, headlen) != 0) {
-        say(why, why_len, "the device could not be read");
+        say(why, why_len, "the device could not be read while looking for an LVM label");
         return LVM_IO;
     }
 
@@ -1387,9 +1399,10 @@ int lvm_device_flush(void *ctx)
 
 /* ============================================================== choice == */
 
-typedef enum { C_NONE, C_EXT, C_SWAP, C_OTHER, C_UNREADABLE } lv_content;
+typedef enum { C_NONE, C_EXT, C_EXT_UNSUPPORTED, C_SWAP, C_OTHER, C_UNREADABLE } lv_content;
 
-/* What is on a linear volume: ext (and which), swap, or something else. */
+/* What is on a linear volume: ext (and which, and whether the probe would
+ * mount it), swap, or something else. */
 static lv_content probe_content(void *ctx, ext4b_read_fn read_fn, const lvm_vg *vg,
                                 const lvm_lv *lv, uint32_t block_size, int *generation)
 {
@@ -1408,6 +1421,9 @@ static lv_content probe_content(void *ctx, ext4b_read_fn read_fn, const lvm_vg *
             int r = ext4b_probe(e, &info);
             if (r != 0) {
                 c = C_UNREADABLE;
+            } else if (info.verdict == EXT4B_PROBE_UNSUPPORTED) {
+                c = C_EXT_UNSUPPORTED;
+                *generation = info.generation;
             } else if (info.verdict != EXT4B_PROBE_NOT_EXT) {
                 c = C_EXT;
                 *generation = info.generation;
@@ -1448,6 +1464,24 @@ static void append(char *dst, size_t len, const char *piece)
     }
 }
 
+/* The volumes holding ext of one sort -- readable, or not -- and the three
+ * the rule could pick among them. */
+typedef struct {
+    uint32_t n;
+    int32_t  only, root, largest;
+} ext_pool;
+
+static void consider(ext_pool *p, const lvm_vg *vg, uint32_t i)
+{
+    const lvm_lv *lv = &vg->lvs[i];
+    p->n++;
+    p->only = (int32_t)i;
+    if (p->root < 0 && strcmp(lv->name, "root") == 0)
+        p->root = (int32_t)i;
+    if (p->largest < 0 || lv->extents > vg->lvs[p->largest].extents)
+        p->largest = (int32_t)i;
+}
+
 lvm_status lvm_choose(const lvm_vg *vg, void *ctx, ext4b_read_fn read_fn,
                       uint32_t block_size, lvm_choice *out)
 {
@@ -1471,8 +1505,14 @@ lvm_status lvm_choose(const lvm_vg *vg, void *ctx, ext4b_read_fn read_fn,
         return LVM_IO;
     }
 
-    int32_t only = -1, root = -1, largest = -1, refused = -1;
-    uint32_t candidates = 0, visible = 0;
+    /* An ext filesystem the probe would refuse is a candidate only when no
+     * readable one is there. Named root, it used to win by its name, and
+     * the device was declined with home beside it ready to mount. Alone, it
+     * is still chosen: the refusal that names its ext problem is the one
+     * its owner should hear. */
+    ext_pool ok = { 0, -1, -1, -1 }, unsupported = { 0, -1, -1, -1 };
+    int32_t refused = -1;
+    uint32_t visible = 0;
     for (uint32_t i = 0; i < vg->lv_count; i++) {
         const lvm_lv *lv = &vg->lvs[i];
         if (!lv->visible)
@@ -1488,12 +1528,14 @@ lvm_status lvm_choose(const lvm_vg *vg, void *ctx, ext4b_read_fn read_fn,
         switch (probe_content(ctx, read_fn, vg, lv, block_size, &gen)) {
         case C_EXT:
             snprintf(label[i], sizeof label[i], "ext%d", gen);
-            candidates++;
-            only = (int32_t)i;
-            if (root < 0 && strcmp(lv->name, "root") == 0)
-                root = (int32_t)i;
-            if (largest < 0 || lv->extents > vg->lvs[largest].extents)
-                largest = (int32_t)i;
+            consider(&ok, vg, i);
+            break;
+        case C_EXT_UNSUPPORTED:
+            if (gen)
+                snprintf(label[i], sizeof label[i], "ext%d, unsupported", gen);
+            else
+                snprintf(label[i], sizeof label[i], "ext, unsupported");
+            consider(&unsupported, vg, i);
             break;
         case C_SWAP:       snprintf(label[i], sizeof label[i], "swap"); break;
         case C_UNREADABLE: snprintf(label[i], sizeof label[i], "unreadable"); break;
@@ -1501,15 +1543,19 @@ lvm_status lvm_choose(const lvm_vg *vg, void *ctx, ext4b_read_fn read_fn,
         }
     }
 
+    const ext_pool *from = ok.n ? &ok : &unsupported;
     int32_t pick = -1;
-    if (candidates == 1) {
-        pick = only;
-        snprintf(out->rule, sizeof out->rule, "the only logical volume holding an ext filesystem");
-    } else if (candidates > 1 && root >= 0) {
-        pick = root;
+    if (from->n == 1) {
+        pick = from->only;
+        snprintf(out->rule, sizeof out->rule, "%s",
+                 from == &ok && unsupported.n
+                     ? "the only logical volume holding an ext filesystem Ext4Mac can read"
+                     : "the only logical volume holding an ext filesystem");
+    } else if (from->n > 1 && from->root >= 0) {
+        pick = from->root;
         snprintf(out->rule, sizeof out->rule, "named root");
-    } else if (candidates > 1) {
-        pick = largest;
+    } else if (from->n > 1) {
+        pick = from->largest;
         snprintf(out->rule, sizeof out->rule, "the largest logical volume holding an ext filesystem");
     }
 

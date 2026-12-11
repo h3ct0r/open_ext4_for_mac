@@ -24,7 +24,8 @@ headings to be edited into one.
   logical volume holding ext (with several, the one named `root`, else the
   largest), and names the others. Groups across several disks and striped,
   RAID, mirrored, thin, cached and snapshot volumes are refused by name. A
-  physical volume is never formatted over. A partition typed *Linux LVM* is
+  physical volume is never formatted over, nor a LUKS container holding one
+  whose key is stored on this Mac. A partition typed *Linux LVM* is
   not routed to the extension yet.
 - **Clear** in Recent Issues, which also clears Ext4Mac's notifications.
 - A persistent **Hide Menu Bar Icon** preference. Hiding the icon keeps the

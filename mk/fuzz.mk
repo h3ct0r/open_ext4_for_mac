@@ -60,6 +60,8 @@ $(BUILD)/bin/ext4_replay: tools/fuzz/replay_main.c $(FUZZ_SRCS) $(CORE_TEST_LIB)
 # for Core/lvm. The replay is in `make tools`, so Tests/run_lvm_tests.sh puts
 # every committed LVM fixture through the harness's whole walk on each run.
 LVM_FUZZ_BIN := $(BUILD)/bin/lvm_fuzz
+# The seeds' size: the label, the PV header and the whole metadata area.
+LVM_FUZZ_MAX_LEN := 1179648
 
 $(BUILD)/bin/lvm_replay: tools/fuzz/replay_main.c tools/fuzz/lvm_fuzz.c $(CORE_TEST_LIB) $(BUILD)/.tools-config
 	@mkdir -p $(dir $@)
@@ -91,11 +93,29 @@ fuzz-lvm: fuzz-lvm-build $(FUZZ_DIR)/seeds-lvm/.stamp  ## libFuzzer on the LVM m
 	@mkdir -p $(FUZZ_DIR)/corpus/lvm $(FUZZ_DIR)/crashes $(FUZZ_DIR)/logs
 	@cd $(FUZZ_DIR)/logs && $(CURDIR)/$(LVM_FUZZ_BIN) \
 	  $(CURDIR)/$(FUZZ_DIR)/corpus/lvm $(CURDIR)/$(FUZZ_DIR)/seeds-lvm \
-	  -dict=$(CURDIR)/tools/fuzz/lvm.dict -max_len=1179648 \
+	  -dict=$(CURDIR)/tools/fuzz/lvm.dict -max_len=$(LVM_FUZZ_MAX_LEN) \
 	  -rss_limit_mb=$(FUZZ_RSS_MB) -malloc_limit_mb=512 -use_value_profile=1 \
 	  -artifact_prefix=$(CURDIR)/$(FUZZ_DIR)/crashes/lvm- \
 	  -max_total_time=$(FUZZ_TIME) -fork=$(FUZZ_JOBS) \
 	  -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1 -timeout=$(FUZZ_TIMEOUT)
+
+# The LVM corpus, distilled as fuzz-merge distils the other two: the nightly
+# saves it with them, and undistilled it only grows (124 MB after one ten-
+# minute campaign). The merge goes into a fresh directory and the old corpus
+# moves to $(FUZZ_DIR)/superseded/, which nothing saves; delete it at will.
+fuzz-lvm-merge: fuzz-lvm-build $(FUZZ_DIR)/seeds-lvm/.stamp  ## distil the LVM corpus to its smallest covering set
+	@mkdir -p $(FUZZ_DIR)/logs $(FUZZ_DIR)/corpus/lvm $(FUZZ_DIR)/crashes $(FUZZ_DIR)/superseded
+	@stamp=$$(date +%Y%m%d-%H%M%S)-$$$$; next=$(FUZZ_DIR)/merged-lvm-$$stamp; \
+	mkdir "$$next"; \
+	before=$$(du -sm $(FUZZ_DIR)/corpus/lvm | cut -f1); \
+	$(LVM_FUZZ_BIN) -merge=1 -max_len=$(LVM_FUZZ_MAX_LEN) \
+	  -artifact_prefix=$(CURDIR)/$(FUZZ_DIR)/crashes/lvm- \
+	  -rss_limit_mb=$(FUZZ_MERGE_RSS_MB) "$$next" $(FUZZ_DIR)/corpus/lvm $(FUZZ_DIR)/seeds-lvm \
+	  > $(FUZZ_DIR)/logs/merge-lvm.txt 2>&1 \
+	  || { echo "merge (lvm) failed; see $(FUZZ_DIR)/logs/merge-lvm.txt"; exit 1; }; \
+	mv $(FUZZ_DIR)/corpus/lvm $(FUZZ_DIR)/superseded/lvm-$$stamp && mv "$$next" $(FUZZ_DIR)/corpus/lvm; \
+	echo "merged corpus (lvm): $$(ls $(FUZZ_DIR)/corpus/lvm | wc -l | tr -d ' ') inputs," \
+	     "$${before} MB -> $$(du -sm $(FUZZ_DIR)/corpus/lvm | cut -f1) MB"
 
 # Common flags for a libFuzzer run. -max_len covers the largest seed (8 MiB);
 # -rss_limit_mb is generous because ASan's shadow accounts against it.

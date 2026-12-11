@@ -36,10 +36,11 @@ as ext4 from Disk Utility.
 - **LVM2, read-only:** ext in a linear logical volume of a volume group on
   one physical volume — a whole disk, a disk image, or inside LUKS, which is
   Ubuntu's encrypted install. One volume is presented (the only one holding
-  ext; else `root`; else the largest) and the others are named in its
-  record. Everything else LVM can do is refused by name. Offline only so far:
-  the committed fixtures are byte-compared with what Linux reads, but no
-  physical LVM disk has been mounted through FSKit yet.
+  ext Ext4Mac can read; else `root`; else the largest) and the others are
+  named in its record. Everything else LVM can do is refused by name. The
+  committed fixtures are byte-compared with what Linux reads, offline and on
+  CI's Linux job; one real disk (an Xubuntu encrypted install, LUKS1) has
+  mounted through FSKit, 2026-12-08.
   [What is read and what is not.](ENVELOPE.md#lvm-logical-volumes)
 - **Formatting** with `newfs_fskit -t ext4|ext3|ext2`, and from Disk Utility's
   Erase menu after `sudo make install-diskutil` — disk images and physical

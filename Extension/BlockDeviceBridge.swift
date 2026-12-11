@@ -298,14 +298,10 @@ final class BlockDeviceBridge {
 
         // The device built so far addresses the physical volume, which is
         // not what the filesystem should see. Replace it; the layers below
-        // (the bridge, the cipher) stay as they are.
-        teardownLock.withLock {
-            if let device {
-                ext4b_device_destroy(device)
-                self.device = nil
-            }
-        }
-        lvmDevice = mapper
+        // (the bridge, the cipher) stay as they are. The new one is built
+        // before the old one goes, so a failure leaves the stack as it was,
+        // as promised above: this used to destroy first and then close()
+        // everything, the cipher included.
         guard let dev = ext4b_device_create(UnsafeMutableRawPointer(mapper),
                                             blockSize,
                                             lvBytes / UInt64(blockSize),
@@ -313,9 +309,16 @@ final class BlockDeviceBridge {
                                             lvm_device_read,
                                             lvm_device_write,
                                             lvm_device_flush) else {
-            close()
+            lvm_device_close(mapper)
             return .refused("the device could not be opened")
         }
+        teardownLock.withLock {
+            if let device {
+                ext4b_device_destroy(device)
+                self.device = nil
+            }
+        }
+        lvmDevice = mapper
         device = dev
         let passed = Self.text(&choice.passed_over)
         let lv = LogicalVolume(name: Self.text(&choice.name),

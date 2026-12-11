@@ -276,6 +276,20 @@ jobs:
           make fuzz    FUZZ_TIME=300 FUZZ_JOBS=2 FUZZ_TIMEOUT=60 || true
           make fuzz-rw FUZZ_TIME=300 FUZZ_JOBS=2 FUZZ_TIMEOUT=60 || true
 
+      # The LVM metadata reader has a target of its own, and nothing ran it:
+      # it was compiled only as a replay of the committed fixtures. Two
+      # minutes from its seeds, and the run must have run something -- a
+      # target that dies at start-up leaves no artifact for fuzz-check.
+      - name: two minutes on the LVM reader
+        if: env.skip != '1'
+        run: |
+          mkdir -p .fuzz/logs
+          make fuzz-lvm FUZZ_TIME=120 FUZZ_JOBS=2 FUZZ_TIMEOUT=60 2>&1 \
+            | tee .fuzz/logs/smoke-lvm.txt || true
+          execs=$(grep -oE '^#[0-9]+' .fuzz/logs/smoke-lvm.txt | tail -1 | tr -d '#')
+          echo "fuzz-lvm: ${execs:-0} inputs run"
+          [ "${execs:-0}" -gt 0 ] || { echo "::error::the LVM fuzzer ran no inputs"; exit 1; }
+
       # The gate, not the campaign: a run that found nothing because it
       # reached nothing looks identical to a clean one without this.
       - name: coverage gate

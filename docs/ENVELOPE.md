@@ -114,12 +114,14 @@ every write, and the journal is not replayed (a dirty one says so).
 | where | a whole disk or disk image that is a physical volume, or a physical volume inside a LUKS1 or LUKS2 container — what Ubuntu's encrypted install lays down |
 | refused, by name | a group spanning several physical volumes; striped, RAID, mirrored, thin, thin-pool, cached and cache-pool volumes; snapshots and the volumes they were taken of; any other segment type |
 | refused as damaged | a label, area header or text whose checksum does not match; a ring location outside its area; text that does not parse; a segment past the end of the physical volume or the device; segments that leave a hole |
-| never | written, formatted over or formatted inside: `newfs_fskit` and Disk Utility's Erase refuse a physical volume, because that would destroy every logical volume in the group |
+| never | written, formatted over or formatted inside: `newfs_fskit` and Disk Utility's Erase refuse a physical volume, and a LUKS container holding one when its key is stored on this Mac, because that would destroy every logical volume in the group. A locked container is erased like any other: what it holds cannot be seen |
 
 **Which volume.** FSKit presents one volume per device, so one logical
 volume is chosen (`Core/lvm/lvm.h`): of the linear volumes holding ext2, ext3
-or ext4, the only one; with several, the one named `root`; otherwise the
-largest. Every other volume is named in the volume's record, with what it
+or ext4 that Ext4Mac can read, the only one; with several, the one named
+`root`; otherwise the largest. One whose filesystem Ext4Mac does not support
+is chosen only when there is nothing else, so that its refusal is what is
+reported. Every other volume is named in the volume's record, with what it
 holds — `Ext4Mac last-error disk4` prints `passed: swap_1 (swap), home (ext4)`
 — and the mount notification lists them. There is no way yet to pick another
 one from macOS; on Linux, every volume is there.

@@ -206,12 +206,25 @@ enum Ext4Events {
         // LVM's own checker, not e2fsck. A physical volume named by the probe
         // alone is `otherLayout`'s; a filesystem inside a logical volume that
         // the ext probe refused is an ext question, and falls through.
+        //
+        // Matched on the fixed part of each sentence, never a single word:
+        // the sentences carry the group's and the volume's names, and a
+        // healthy group named damaged-vg was sent to vgck. LVM's names have
+        // no spaces in them, so a phrase cannot come from one.
         let inLVM = reason.contains("LVM") && !otherLayout
                  && !reason.contains("holds an ext filesystem")
-        let lvmDamaged = inLVM && (reason.contains("damaged") || reason.contains("past the end")
-                                   || reason.contains("do not add up")
-                                   || reason.contains("not on this physical volume"))
+        let lvmDamaged = inLVM && (reason.contains("the LVM metadata is damaged")
+                                   || reason.contains("maps past the end of its physical volume")
+                                   || reason.contains("extends past the end of the device")
+                                   || reason.contains("has segments that do not add up")
+                                   || reason.contains("is not on this physical volume"))
         let lvmReadOnly = reason.contains("reads LVM logical volumes but does not write them")
+        let lvmJournal = reason.contains("its journal was not replayed")
+        // The disk did not answer, or the reader ran out of room: nothing is
+        // known about what is on it, healthy or not. These said "It is not
+        // damaged" when the sentence had "LVM" in it, and "an ext4 feature"
+        // when it did not.
+        let unread = reason.contains("could not be read") || reason.contains("out of memory")
         switch kind {
         case .locked:
             return "This volume is encrypted and locked, not broken.\n"
@@ -220,6 +233,11 @@ enum Ext4Events {
         case .keyRejected:
             return "The passphrase or key did not open the container. Another one might."
         case .refused:
+            if unread {
+                return "Ext4Mac could not read what it needed from this disk, so it left it\n"
+                     + "untouched. Eject it and plug it in again; if this repeats, check the\n"
+                     + "disk and its cable before writing anything to it."
+            }
             if lvmDamaged {
                 return "The LVM metadata on this disk does not add up, so Ext4Mac left it\n"
                      + "untouched. Check it on Linux with pvck and vgck before writing to it."
@@ -244,7 +262,7 @@ enum Ext4Events {
                   + "untouched. It is not damaged; use it on Linux."
         case .replayRefused, .degradedReadOnly:
             if lvmReadOnly {
-                return journal
+                return lvmJournal
                     ? "Mounted read-only, as every LVM logical volume is here, and its journal\n"
                       + "was not replayed: what you see may predate the last crash. Mount it\n"
                       + "once on Linux to replay it."
