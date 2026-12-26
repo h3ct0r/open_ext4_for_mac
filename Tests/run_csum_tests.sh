@@ -149,7 +149,7 @@ after_block=$(snap "$IMG"            | head -1)
 
 # The independent witness. If the driver had laundered the checksum, e2fsck
 # would find a tidy volume and the corruption would be gone for good.
-fsck_out=$(fsck.ext4 -fn "$IMG" 2>&1)
+fsck_out=$(LC_ALL=C fsck.ext4 -fn "$IMG" 2>&1)
 case "$fsck_out" in
   *"does not match checksum"*)
     ok "e2fsck still sees the corruption afterwards" ;;
