@@ -337,7 +337,7 @@ make_orphans() {  # make_orphans <image>
 IMG="$WORK/e2fsck.img"
 make_orphans "$IMG"
 BASE_USAGE=$(usage_of "$WORK/chain.img")   # same recipe, already emptied
-CLEARED=$(e2fsck -fy "$IMG" 2>&1 | grep -c "^Clearing orphaned inode")
+CLEARED=$(LC_ALL=C e2fsck -fy "$IMG" 2>&1 | grep -c "^Clearing orphaned inode")
 expect_eq "e2fsck clears all three of ours" "3" "$CLEARED"
 if fsck_clean "$IMG"; then ok "and leaves the volume clean"
 else bad "and leaves the volume clean" "$(fsck_first_complaint "$IMG")"; fi
