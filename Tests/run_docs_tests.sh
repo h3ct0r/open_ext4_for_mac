@@ -282,6 +282,34 @@ for t in install validate release uninstall check-extension; do
     && ok "  and '$t' is among them" || bad "  and '$t' is among them"
 done
 
+# ---------------------------------------------------- the tests' locale --
+# e2fsprogs translates what it prints, and the suites read it. On a German Mac
+# three checks failed with the driver right, and the leak checks compared an
+# empty string with an empty string and passed. So whatever puts e2fsprogs on
+# its PATH asks for the C locale too, itself or by sourcing lib.sh. Prints the
+# scripts that do not.
+untranslated() {  # untranslated <root>
+  local f
+  grep -q '^export LC_ALL=C' "$1/Tests/lib.sh" || echo "Tests/lib.sh"
+  for f in "$1"/Tests/*.sh "$1"/Tests/fuzz/*.sh; do
+    [ "$f" = "$1/Tests/lib.sh" ] && continue
+    grep -q '^export PATH=.*e2fsprogs' "$f" || continue
+    grep -qE '^export LC_ALL=C|^\. "\$ROOT/Tests/lib.sh"' "$f" || echo "${f#"$1"/}"
+  done
+}
+echo ""
+echo "the tests' locale"
+echo ""
+missing=$(untranslated "$ROOT")
+[ -z "$missing" ] && ok "every script that reads e2fsprogs asks it for English" \
+                  || bad "every script that reads e2fsprogs asks it for English" "$(echo $missing)"
+mkdir -p "$WORK/locale/Tests/fuzz"
+cp "$ROOT"/Tests/*.sh "$WORK/locale/Tests/"; cp "$ROOT"/Tests/fuzz/*.sh "$WORK/locale/Tests/fuzz/"
+grep -v '^export LC_ALL=C' "$ROOT/Tests/run_orphan_tests.sh" > "$WORK/locale/Tests/run_orphan_tests.sh"
+[ "$(untranslated "$WORK/locale")" = "Tests/run_orphan_tests.sh" ] \
+  && ok "self-check: a suite without it is named" \
+  || bad "self-check: a suite without it is named" "$(untranslated "$WORK/locale" | tr '\n' ' ')"
+
 # ---------------------------------------------------- version and log ----
 echo ""
 echo "version"

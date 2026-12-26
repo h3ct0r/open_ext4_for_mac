@@ -6,6 +6,7 @@
 set -euo pipefail
 
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 command -v mke2fs >/dev/null || { echo "mke2fs not found; brew install e2fsprogs"; exit 1; }
 
 DIR="$(cd "$(dirname "$0")" && pwd)/fixtures"

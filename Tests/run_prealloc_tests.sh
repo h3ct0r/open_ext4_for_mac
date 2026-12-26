@@ -13,6 +13,7 @@
 # kernel for crash cuts.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DUMP="$ROOT/build/bin/ext4dump"
@@ -131,7 +132,7 @@ base=$(e2fsck -fn "$IMG" 2>&1 | sed -n 's/^.*: \([0-9]*\/[0-9]*\) files.*, \([0-
 "$DUMP" "$IMG" prealloc /g.bin 0 1048576 >/dev/null 2>&1
 "$DUMP" "$IMG" rm /g.bin >/dev/null 2>&1
 after=$(e2fsck -fn "$IMG" 2>&1 | sed -n 's/^.*: \([0-9]*\/[0-9]*\) files.*, \([0-9]*\)\/[0-9]* blocks$/\1 \2/p')
-[ "$base" = "$after" ] \
+[ -n "$base" ] && [ "$base" = "$after" ] \
   && ok "unlinking a zero-size preallocated file leaks nothing" \
   || bad "unlinking a zero-size preallocated file leaks nothing" "was [$base] now [$after]"
 e2fsck -fn "$IMG" >/dev/null 2>&1 \

@@ -26,6 +26,7 @@
 # physical location is what is being read, and the journal does not move.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 IMG="${1:?usage: classify_trace.sh <pristine-image> <trace-file>}"
 TRACE="${2:?usage: classify_trace.sh <pristine-image> <trace-file>}"
