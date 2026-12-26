@@ -10,6 +10,7 @@
 # Needs the extension installed and enabled. The mounted suites' gate applies.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/Tests/mount_retry.sh"

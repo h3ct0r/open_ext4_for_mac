@@ -28,6 +28,7 @@
 set -uo pipefail
 
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DUMP="$ROOT/build/bin/ext4dump"
@@ -90,6 +91,9 @@ note ""
 IMG="$WORK/life.img"
 new_volume "$IMG"
 BASE_USAGE=$(usage_of "$IMG")
+# Every leak check below compares two of these, and two empty ones are equal.
+if [ -n "$BASE_USAGE" ]; then ok "e2fsck's counts can be read, so a leak would show"
+else bad "e2fsck's counts can be read, so a leak would show" "$(e2fsck -fn "$IMG" 2>&1 | tail -1)"; fi
 
 "$DUMP" "$IMG" create /f.txt >/dev/null 2>&1
 "$DUMP" "$IMG" write /f.txt "$(payload A)" >/dev/null 2>&1

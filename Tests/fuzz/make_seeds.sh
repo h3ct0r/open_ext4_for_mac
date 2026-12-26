@@ -24,6 +24,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT" || exit 1
 
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 if ! command -v mke2fs >/dev/null 2>&1 || ! command -v debugfs >/dev/null 2>&1; then
   echo "seeds: mke2fs/debugfs not found; brew install e2fsprogs"

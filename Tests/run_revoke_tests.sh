@@ -21,6 +21,7 @@
 # Runs unattended, no docker needed. Exits nonzero on any invalid entry.
 set -uo pipefail
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
+export LC_ALL=C   # e2fsprogs translates its messages; see Tests/lib.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DUMP="$ROOT/build/bin/ext4dump"

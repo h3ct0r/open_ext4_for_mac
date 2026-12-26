@@ -15,6 +15,11 @@
 
 export PATH="/opt/homebrew/opt/e2fsprogs/sbin:/opt/homebrew/opt/e2fsprogs/bin:$PATH"
 
+# e2fsck and dumpe2fs translate what they print, and the suites match it. In
+# German three checks failed with the driver right; worse, the leak checks
+# read no numbers from either side, found "" equal to "", and passed.
+export LC_ALL=C
+
 # Linux oracle images. One place, because three different values had crept
 # into eight scripts.
 DOCKER_LINUX_IMAGE="${DOCKER_LINUX_IMAGE:-debian:stable-slim}"
